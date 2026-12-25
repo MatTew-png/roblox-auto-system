@@ -44,9 +44,17 @@ function Orchestrator.new()
 		antiAfkEnabled = true,
 		dynamicStoneSwap = true,
 		activePreset = "Mid",
+		farmStrategy = "Smart",
 		uiTheme = "Stud",
 		windTheme = "Dark",
 		currentGoalLabel = "Idle",
+
+		-- Live smoothed rate tracking for Break-Even math (Power/s & Ore/s)
+		_lastSampleAt = 0,
+		_lastPower = 0,
+		_lastOre = 0,
+		powerRate = 0,
+		oreRate = 0,
 
 		raidState = ReplicatedStorage:FindFirstChild("RaidState"),
 
@@ -418,23 +426,94 @@ function Orchestrator:decideGoal()
 	local tc = Utils.getShared("TrainConfig")
 	local bars = tc and tc.Bars
 	local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
+	local curBar = (type(bars) == "table") and bars[math.clamp(curTier, 1, #bars)] or nil
 	local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
 	local ore = self:getOre()
-	if combatMod.config.AUTO_BAG_ORE and nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and ore >= (nextBar.Cost * 0.80) and bestByPower then
+	local strategy = self.farmStrategy or "Smart"
+	local nextRankReq = self:getNextRankReq()
+	local targetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+
+	-- Update live exponential-smoothed Power/s & Ore/s rates (guarded against resets & idle)
+	self:sampleRates()
+
+	-- Priority 3: Strategy-Driven Bag Ore / Planet Farming Engine
+	if strategy == "PlanetFirst" and bestByPower then
+		if isPlanetRegrowing(bestByPower.Id) then
+			self.currentGoalLabel = "รอดาว " .. tostring(bestByPower.Name or bestByPower.Id) .. " เกิด → ซ้อมหมัดรอ!"
+			return "Train", nil
+		end
+		self.currentGoalLabel = "Planet First: ฟาร์ม " .. tostring(bestByPower.Name or bestByPower.Id) .. " (Ore/Shards/Quests)"
+		return "OreForBag", bestByPower
+	end
+
+	if combatMod.config.AUTO_BAG_ORE and nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and bestByPower then
 		local recFarm = recMap and tonumber(recMap[bestByPower.Id]) or 0
 		if power >= recFarm then
-			if isPlanetRegrowing(bestByPower.Id) then
-				self.currentGoalLabel = "รอดาว " .. tostring(bestByPower.Name or bestByPower.Id) .. " เกิด → ซ้อมหมัดรอ!"
-				return "Train", nil
+			local shouldFarmBag = false
+			local reasonLabel = nil
+			local pctBag = (ore / math.max(1, nextBar.Cost)) * 100
+
+			if strategy == "TrainFirst" then
+				if ore >= (nextBar.Cost * 0.80) then
+					shouldFarmBag = true
+					reasonLabel = string.format("ปิดยอด Bag #%d (%.0f%%)", curTier + 1, pctBag)
+				end
+			else
+				-- SMART STRATEGY: Pair-Bag Detection (<= 5x jump) + Break-Even Time Math (> 5x tier wall)
+				local curCost = (curBar and type(curBar.Cost) == "number" and curBar.Cost > 0) and curBar.Cost or 1
+				local costRatio = nextBar.Cost / curCost
+
+				if costRatio <= 5 then
+					-- Cheap 2nd bag of the SAME planet pair (~2.3x cost for ~2.0x Power/sec!)
+					shouldFarmBag = true
+					reasonLabel = string.format("Pair-Bag #%d (×%.1f · %.0f%%)", curTier + 1, costRatio, pctBag)
+				elseif ore >= (nextBar.Cost * 0.65) then
+					-- Almost done anyway — finish cleanly!
+					shouldFarmBag = true
+					reasonLabel = string.format("ปิดยอด Bag #%d (%.0f%%)", curTier + 1, pctBag)
+				else
+					-- Expensive tier-wall bag (~23x–41x jump): compare Time-to-Farm vs Time-Saved!
+					local curPps = (curBar and curBar.PowerPerRep and curBar.RepTime and curBar.RepTime > 0)
+						and (curBar.PowerPerRep / curBar.RepTime) or 1
+					local nextPps = (nextBar.PowerPerRep and nextBar.RepTime and nextBar.RepTime > 0)
+						and (nextBar.PowerPerRep / nextBar.RepTime) or (curPps * 2)
+					local bagMult = math.max(1.15, nextPps / math.max(1e-9, curPps))
+					local savingsRatio = 1 - (1 / bagMult) -- ~0.50 for 2x bag
+
+					local goalPwr = nil
+					if nextRankReq and targetRec then
+						goalPwr = math.min(nextRankReq, targetRec)
+					else
+						goalPwr = nextRankReq or targetRec
+					end
+
+					if self.oreRate > 0 and self.powerRate > 0 and goalPwr and goalPwr > power then
+						local tFarm = (nextBar.Cost - ore) / self.oreRate
+						local tTrain = (goalPwr - power) / self.powerRate
+						if tFarm < (tTrain * savingsRatio) and tFarm <= 600 then
+							shouldFarmBag = true
+							reasonLabel = string.format("Break-Even Bag #%d (ฟาร์ม %s < คุ้ม %s)", curTier + 1, Utils.fmtTime(tFarm), Utils.fmtTime(tTrain * savingsRatio))
+						end
+					elseif ore >= (nextBar.Cost * 0.20) and self.oreRate <= 0 then
+						-- One-time probe when Ore >= 20% and Ore/s hasn't been measured yet
+						shouldFarmBag = true
+						reasonLabel = string.format("วัด Ore/s → Bag #%d (%.0f%%)", curTier + 1, pctBag)
+					end
+				end
 			end
-			self.currentGoalLabel = string.format("ตี %s ปิดยอด Bag #%d (%.0f%%)", tostring(bestByPower.Name or bestByPower.Id), curTier + 1, (ore / nextBar.Cost) * 100)
-			return "OreForBag", bestByPower
+
+			if shouldFarmBag then
+				if isPlanetRegrowing(bestByPower.Id) then
+					self.currentGoalLabel = "รอดาว " .. tostring(bestByPower.Name or bestByPower.Id) .. " เกิด → ซ้อมหมัดรอ!"
+					return "Train", nil
+				end
+				self.currentGoalLabel = string.format("ตี %s → %s", tostring(bestByPower.Name or bestByPower.Id), reasonLabel)
+				return "OreForBag", bestByPower
+			end
 		end
 	end
 
 	-- Priority 4: Train continuously on PunchBag until Rank Up OR Power hits next planet's Recommended Power!
-	local nextRankReq = self:getNextRankReq()
-	local targetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
 	if nextRankReq and targetRec then
 		local goalPwr = math.min(nextRankReq, targetRec)
 		local goalName = (nextRankReq <= targetRec) and "Rank Up" or tostring(nextUnoblit.Name or nextUnoblit.Id)
@@ -446,6 +525,49 @@ function Orchestrator:decideGoal()
 		return "Combat", highestUnlocked
 	end
 	return "Train", nil
+end
+
+-- Exponentially-smoothed live rate tracker (ignores Rank-Up / Bag-Buy drops & idle periods)
+function Orchestrator:sampleRates()
+	local now = os.clock()
+	local power = self:getPower()
+	local ore = self:getOre()
+
+	if self._lastSampleAt <= 0 then
+		self._lastSampleAt = now
+		self._lastPower = power
+		self._lastOre = ore
+		return
+	end
+
+	local dt = now - self._lastSampleAt
+	if dt < 1.5 then
+		return
+	end
+
+	local dPower = power - self._lastPower
+	local dOre = ore - self._lastOre
+
+	if dPower > 0 and self.activeOwner == "Train" then
+		local inst = dPower / dt
+		self.powerRate = (self.powerRate > 0) and (self.powerRate * 0.72 + inst * 0.28) or inst
+	elseif dPower < 0 then
+		-- Rank Up reset Power: ignore sample delta
+		self._lastPower = power
+	end
+
+	local inPlanetMode = (self.activeOwner == "Combat" or self.activeOwner == "CandyCrash" or self.activeOwner == "Raid")
+	if dOre > 0 and inPlanetMode then
+		local inst = dOre / dt
+		self.oreRate = (self.oreRate > 0) and (self.oreRate * 0.72 + inst * 0.28) or inst
+	elseif dOre < 0 then
+		-- Bag / upgrade purchase spent Ore: ignore sample delta
+		self._lastOre = ore
+	end
+
+	self._lastSampleAt = now
+	self._lastPower = power
+	self._lastOre = ore
 end
 
 -- Always-fresh Goal & Milestone Snapshot for UI (never stuck on "Idle"!)
@@ -546,10 +668,21 @@ function Orchestrator:getGoalSnapshot()
 		and string.format("Mastery %s: %d/%d%s", wId, curM, capM, isMaxed and " (MAX)" or "")
 		or ("อาวุธ: " .. tostring(wId))
 
+	local rateParts = {}
+	if self.powerRate > 0 then
+		table.insert(rateParts, "Pwr/s: " .. Utils.fmtNum(self.powerRate))
+	end
+	if self.oreRate > 0 then
+		table.insert(rateParts, "Ore/s: " .. Utils.fmtNum(self.oreRate))
+	end
+	local rateLine = (#rateParts > 0)
+		and ("Strategy: " .. tostring(self.farmStrategy or "Smart") .. "  |  " .. table.concat(rateParts, " · "))
+		or ("Strategy: " .. tostring(self.farmStrategy or "Smart") .. "  |  กำลังวัดความเร็วฟาร์มสด...")
+
 	return {
 		activeLabel = tostring(activeLabel or "Idle"),
 		pct = pct,
-		detailText = string.format("• %s\n• %s\n• %s  |  %s", rankLine, planetLine, bagLine, masteryLine),
+		detailText = string.format("• %s\n• %s\n• %s  |  %s\n• %s", rankLine, planetLine, bagLine, masteryLine, rateLine),
 	}
 end
 
@@ -813,6 +946,7 @@ function Orchestrator:exportConfig()
 	local data = {
 		version = 3,
 		preset = self.activePreset,
+		farmStrategy = self.farmStrategy,
 		autopilot = self.autopilotEnabled,
 		antiAfk = self.antiAfkEnabled,
 		dynamicStoneSwap = self.dynamicStoneSwap,
@@ -838,6 +972,9 @@ function Orchestrator:importConfig(data)
 	end
 	if type(data.preset) == "string" then
 		self.activePreset = data.preset
+	end
+	if data.farmStrategy == "Smart" or data.farmStrategy == "PlanetFirst" or data.farmStrategy == "TrainFirst" then
+		self.farmStrategy = data.farmStrategy
 	end
 	if type(data.antiAfk) == "boolean" then
 		self.antiAfkEnabled = data.antiAfk

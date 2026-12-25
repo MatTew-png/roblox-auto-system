@@ -885,7 +885,8 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		goalBtn.Text = self.config.SMART_GOAL and "แยกซ้อม/ตีดาว: เปิด" or "ตีดาวอย่างเดียว"
 
 		bagOreBtn.BackgroundColor3 = self.config.AUTO_BAG_ORE and palette.AccentDim or palette.BtnAlt
-		bagOreBtn.Text = self.config.AUTO_BAG_ORE and "ปิดยอด Bag ≥80%: เปิด" or "ปิดยอด Bag: ปิด"
+		local stratTag = tostring(self.orch.farmStrategy or "Smart")
+		bagOreBtn.Text = self.config.AUTO_BAG_ORE and ("ฟาร์ม Bag (" .. stratTag .. ")") or "ปิดยอด Bag: ปิด"
 	end
 end
 

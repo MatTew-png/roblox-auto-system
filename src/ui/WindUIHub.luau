@@ -51,6 +51,18 @@ local LABEL_TO_PRESET = {
 	["Endgame (G8+)"] = "Endgame",
 }
 
+local STRATEGY_LABELS = {
+	Smart = "Smart (Pair-Bag + Break-Even)",
+	PlanetFirst = "Planet First (เน้นตีดาว)",
+	TrainFirst = "Train First (เน้นหมัด ≥80%)",
+}
+
+local LABEL_TO_STRATEGY = {
+	["Smart (Pair-Bag + Break-Even)"] = "Smart",
+	["Planet First (เน้นตีดาว)"] = "PlanetFirst",
+	["Train First (เน้นหมัด ≥80%)"] = "TrainFirst",
+}
+
 local function loadWindUILibrary()
 	for _, url in ipairs(WINDUI_URLS) do
 		local ok, lib = pcall(function()
@@ -424,6 +436,28 @@ function WindUIHub:buildAllTabs()
 		end,
 	})
 
+	local strategyDd = homeTab:Dropdown({
+		Title = "Farm Strategy (สมดุลตีดาว vs ซ้อมหมัด)",
+		Desc = "Smart: ซื้อกระสอบใบคู่ (×2.3) ทันที + เทียบเวลา Break-Even เมื่อข้ามกำแพง ×30",
+		Values = {
+			"Smart (Pair-Bag + Break-Even)",
+			"Planet First (เน้นตีดาว)",
+			"Train First (เน้นหมัด ≥80%)",
+		},
+		Value = STRATEGY_LABELS[orch.farmStrategy or "Smart"] or "Smart (Pair-Bag + Break-Even)",
+		Callback = function(selected)
+			if self.syncing then
+				return
+			end
+			local stratId = LABEL_TO_STRATEGY[selected]
+			if stratId then
+				orch.farmStrategy = stratId
+				self:notify("Farm Strategy", "เปลี่ยนกลยุทธ์เป็น " .. tostring(selected), "scale", 3)
+				self:refresh()
+			end
+		end,
+	})
+
 	local afkTgl = homeTab:Toggle({
 		Title = "Anti-AFK",
 		Desc = "กันหลุดออกเกมอัตโนมัติเมื่อเปิดบอทยาว",
@@ -527,6 +561,7 @@ function WindUIHub:buildAllTabs()
 
 		safeSetToggle(autopilotTgl, orch.autopilotEnabled == true)
 		safeSetDropdown(presetDd, PRESET_LABELS[orch.activePreset] or "Mid (G3-7)")
+		safeSetDropdown(strategyDd, STRATEGY_LABELS[orch.farmStrategy or "Smart"] or "Smart (Pair-Bag + Break-Even)")
 		safeSetToggle(afkTgl, orch.antiAfkEnabled == true)
 		safeSetToggle(stoneTgl, orch.dynamicStoneSwap == true)
 		if dashboard then
@@ -590,9 +625,27 @@ function WindUIHub:buildAllTabs()
 			Value = combat.config.SMART_GOAL == true,
 			Callback = function(v) if self.syncing then return end combat.config.SMART_GOAL = v end,
 		})
+		local combatStrategyDd = combatTab:Dropdown({
+			Title = "Farm Strategy (สมดุลตีดาว vs ซ้อมหมัด)",
+			Desc = "ซิงก์กับหน้า Home — เลือก Smart เพื่อเร็วที่สุดอัตโนมัติ",
+			Values = {
+				"Smart (Pair-Bag + Break-Even)",
+				"Planet First (เน้นตีดาว)",
+				"Train First (เน้นหมัด ≥80%)",
+			},
+			Value = STRATEGY_LABELS[orch.farmStrategy or "Smart"] or "Smart (Pair-Bag + Break-Even)",
+			Callback = function(selected)
+				if self.syncing then return end
+				local stratId = LABEL_TO_STRATEGY[selected]
+				if stratId then
+					orch.farmStrategy = stratId
+					self:refresh()
+				end
+			end,
+		})
 		local bagOreTgl = combatTab:Toggle({
-			Title = "ช่วยฟาร์มแร่ปิดยอด Bag (เมื่อแร่ ≥ 80%)",
-			Desc = "ออกไปตีดาวเก็บแร่ซื้อกระสอบใหม่เฉพาะตอนใกล้ครบแล้ว (ไม่เสียเวลาซ้อมหมัด)",
+			Title = "ช่วยฟาร์มดาวเก็บ Ore ซื้อกระสอบ (Auto Bag Ore)",
+			Desc = "โหมด Smart: ซื้อกระสอบใบคู่ทันที + คำนวณ Break-Even อัตโนมัติ",
 			Value = combat.config.AUTO_BAG_ORE == true,
 			Callback = function(v) if self.syncing then return end combat.config.AUTO_BAG_ORE = v end,
 		})
@@ -633,6 +686,7 @@ function WindUIHub:buildAllTabs()
 			safeSetToggle(skillTgl, combat.config.AUTO_SKILLS == true)
 			safeSetToggle(masteryTgl, combat.config.AUTO_MASTERY_FARM == true)
 			safeSetToggle(goalTgl, combat.config.SMART_GOAL == true)
+			safeSetDropdown(combatStrategyDd, STRATEGY_LABELS[orch.farmStrategy or "Smart"] or "Smart (Pair-Bag + Break-Even)")
 			safeSetToggle(bagOreTgl, combat.config.AUTO_BAG_ORE == true)
 			safeSetToggle(dashTgl, combat.config.AUTO_DASH_PUNCH == true)
 			safeSetToggle(artTgl, combat.config.AUTO_ARTILLERY == true)

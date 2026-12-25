@@ -136,7 +136,7 @@ local function mountBuiltinHub()
 end
 
 local windHub, windErr = WindUIHub.tryCreate({
-	title = "Auto Hub v4.1",
+	title = "Auto Hub v4.2",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	modules = {
