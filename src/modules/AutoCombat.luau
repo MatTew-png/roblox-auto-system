@@ -568,24 +568,49 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 		end
 	end
 
-	-- 4. Dash Punch burst
+	-- 4. Dash Punch burst (exact DashPunchClient protocol: Charge -> wait >= MinDash -> Boost (Q) -> Hit(planetId, freshHitPos, strikeTime=0.20))
 	local dashPunch = Utils.getRemote("DashPunch")
-	if self.config.AUTO_DASH_PUNCH and dashPunch and (now - self.lastDashAt) >= 7.5 then
+	if self.config.AUTO_DASH_PUNCH and dashPunch and (now - self.lastDashAt) >= 4.5 then
 		self.lastDashAt = now
-		local dir = (hitPos - hrp.Position)
-		local unitDir = dir.Magnitude > 0.1 and dir.Unit or Vector3.new(0, 0, -1)
-		pcall(function()
-			dashPunch:FireServer("Charge")
-			task.delay(0.18, function()
-				if self.running then
-					local dp = Utils.getRemote("DashPunch")
-					if dp then
-						pcall(function()
-							dp:FireServer("Boost")
-							dp:FireServer("Hit", planetId, hitPos, unitDir)
-						end)
-					end
-				end
+		local targetPid = planetId
+		local fallbackHit = hitPos
+		task.spawn(function()
+			local dp = Utils.getRemote("DashPunch")
+			if not dp or not self.running then
+				return
+			end
+			pcall(function()
+				dp:FireServer("Charge")
+			end)
+			-- Must wait >= DashPunchConfig.MinCharge (0.35s); 0.95s clears MinDash (0.90s) for Tier-2 Charged Dash Punch!
+			task.wait(0.95)
+			if not self.running then
+				return
+			end
+			local dp2 = Utils.getRemote("DashPunch")
+			if not dp2 then
+				return
+			end
+			pcall(function()
+				dp2:FireServer("Boost")
+			end)
+			task.wait(0.20)
+			if not self.running then
+				return
+			end
+			local pModel, _, pCenter, pRadius = self:findLoadedPlanet(targetPid)
+			if not pModel or not pCenter then
+				pcall(function()
+					dp2:FireServer("Cancel")
+				end)
+				return
+			end
+			local freshHit = self:raycastPlanetRock(pCenter, pRadius or 40, false) or fallbackHit
+			-- 4th arg MUST be DashPunchConfig.StrikeTime(tier) (0.20 for Tier 2, 0.16 for Tier 1), NOT a Vector3!
+			local dpCfg = Utils.getShared("DashPunchConfig")
+			local strikeTime = (dpCfg and type(dpCfg.Strike2) == "number") and dpCfg.Strike2 or 0.20
+			pcall(function()
+				dp2:FireServer("Hit", targetPid, freshHit, strikeTime)
 			end)
 		end)
 	end
