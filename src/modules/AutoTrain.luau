@@ -132,11 +132,25 @@ function AutoTrain:findMyPunchBag()
 end
 
 function AutoTrain:walkToBag(base)
-	local _, _, hrp = Utils.getCharParts()
+	local char, hum, hrp = Utils.getCharParts()
 	if not hrp then
 		return false
 	end
 
+	-- Recover cleanly onto the ship if stranded outside in space or still flying (e.g. right after Rank Up)
+	local distFromBag = (hrp.Position - base.Position).Magnitude
+	local isFlying = char and char:GetAttribute("Flying") == true
+	if isFlying or not Utils.isAboardShip() or distFromBag > 45 then
+		self:setStatus("กำลังกลับขึ้นยานเพื่อซ้อม...")
+		Utils.returnToMyShip()
+		task.wait(0.18)
+		char, hum, hrp = Utils.getCharParts()
+		if not hrp then
+			return false
+		end
+	end
+
+	local targetCF = nil
 	local targetPos = base.Position
 	local trainConfig = Utils.getShared("TrainConfig")
 	if trainConfig and trainConfig.PickStandPoint and trainConfig.StandCFrame then
@@ -145,8 +159,30 @@ function AutoTrain:walkToBag(base)
 			return trainConfig.StandCFrame(base, pt, hrp.Size.Y * 0.5)
 		end)
 		if okStand and typeof(standCF) == "CFrame" then
+			targetCF = standCF
 			targetPos = standCF.Position
 		end
+	end
+
+	-- If still far from bag (e.g. blocked path or outside deck), snap safely to StandCFrame so we never walk into space!
+	if (hrp.Position - targetPos).Magnitude > 22 then
+		Utils.setFlight(false)
+		if targetCF then
+			hrp.CFrame = targetCF
+		else
+			hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 2.5, 0), base.Position)
+		end
+		pcall(function()
+			hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+			hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+			local cam = workspace.CurrentCamera
+			if cam and hum and hum.Parent then
+				cam.CameraType = Enum.CameraType.Custom
+				cam.CameraSubject = hum
+			end
+		end)
+		task.wait(0.1)
+		return true
 	end
 
 	self:setStatus("กำลังเดินไปกระสอบซ้อม...")

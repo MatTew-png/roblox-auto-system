@@ -232,7 +232,7 @@ function Utils.hoverAtTarget(hoverPos, lookAtPos)
 end
 
 function Utils.returnToMyShip()
-	local _, hum, hrp = Utils.getCharParts()
+	local char, hum, hrp = Utils.getCharParts()
 	if not hum or not hrp then
 		return false
 	end
@@ -253,20 +253,49 @@ function Utils.returnToMyShip()
 		if sp and sp:IsA("BasePart") then
 			spawnCF = sp.CFrame
 		else
-			local okP, piv = pcall(function()
-				return myShip:GetPivot()
-			end)
-			if okP and typeof(piv) == "CFrame" then
-				spawnCF = piv * CFrame.new(0, 12, 0)
+			local attr = myShip:GetAttribute("SpawnAt")
+			if typeof(attr) == "CFrame" then
+				spawnCF = attr
+			else
+				local okP, piv = pcall(function()
+					return myShip:GetPivot()
+				end)
+				if okP and typeof(piv) == "CFrame" then
+					spawnCF = piv * CFrame.new(0, 6, 0)
+				end
 			end
 		end
 	end
+	-- Stop flight first and give FlightClient a beat to release velocity/camera locks
+	local wasFlying = char and char:GetAttribute("Flying") == true
+	Utils.setFlight(false)
+	if wasFlying then
+		pcall(function()
+			local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+			local retEvt = ps and ps:FindFirstChild("ReturnToShip")
+			if retEvt and retEvt:IsA("BindableEvent") then
+				retEvt:Fire()
+			end
+		end)
+		task.wait(0.08)
+	end
 	if spawnCF then
-		Utils.setFlight(false)
 		hrp.CFrame = spawnCF + Vector3.new(0, 3, 0)
 		pcall(function()
 			hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 			hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		end)
+		-- Ensure camera re-attaches cleanly to the player (fixes detached space camera / "หลุดโฟกัส")
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			if cam and hum and hum.Parent then
+				if cam.CameraType ~= Enum.CameraType.Custom then
+					cam.CameraType = Enum.CameraType.Custom
+				end
+				if cam.CameraSubject ~= hum then
+					cam.CameraSubject = hum
+				end
+			end
 		end)
 		return true
 	end

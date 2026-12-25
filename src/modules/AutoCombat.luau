@@ -659,11 +659,26 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 			if not dp2 then
 				return
 			end
+			-- Abort cleanly if switched back to ship / Train (e.g. Rank Up triggered mid-charge!)
+			local ownerNow = self.orch.activeOwner
+			if (ownerNow ~= "Combat" and ownerNow ~= "CandyCrash" and ownerNow ~= "Raid") or Utils.isAboardShip() then
+				pcall(function()
+					dp2:FireServer("Cancel")
+				end)
+				return
+			end
 			pcall(function()
 				dp2:FireServer("Boost")
 			end)
 			task.wait(0.20)
 			if not self.running then
+				return
+			end
+			local ownerHit = self.orch.activeOwner
+			if (ownerHit ~= "Combat" and ownerHit ~= "CandyCrash" and ownerHit ~= "Raid") or Utils.isAboardShip() then
+				pcall(function()
+					dp2:FireServer("Cancel")
+				end)
 				return
 			end
 			local pModel, _, pCenter, pRadius = self:findLoadedPlanet(targetPid)
