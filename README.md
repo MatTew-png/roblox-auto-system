@@ -1,16 +1,53 @@
-# Roblox Auto System (Studio Module)
+# Roblox Auto System (Destroy Planets for Powers)
 
-Server-authoritative **Auto-Train**, **Auto-Roll**, and **Auto-Rank Up** system with a **Settings GUI** and full reload/cleanup lifecycle for Roblox Studio projects.
+![Status](https://img.shields.io/badge/Status-Active-brightgreen) ![Language](https://img.shields.io/badge/Luau-Roblox-blue)
 
-## Structure
-- `src/ReplicatedStorage/Modules/AutoConfig.luau` — Intervals, Heavy Hit config, Rank progression table, and Roll pool with Pity.
-- `src/ServerScriptService/AutoSystem.server.luau` — Server-side toggle handler, loop runner (`task.spawn` / `task.cancel`), Pity roll logic, Rank Up (resets Power only), and player leave cleanup.
-- `src/StarterPlayer/StarterPlayerScripts/SettingsAutoUI.client.luau` — Settings panel with animated pill toggle switches, `mountAutoSection` helper, and automatic old-instance kill/cleanup on re-run.
-- `default.project.json` — Rojo project mapping for Roblox Studio sync.
+Modular Roblox client automation hub + standalone single-file bundle (`dist/RobloxAutoHub.lua`) for **Destroy Planets for Powers**, uniting **Auto Train**, **Auto Roll Collect**, and **Auto Rank Up** under a clean tabbed UI (`F6` / top-right `⚡ Auto Hub` pill) with synchronous kill-old-instance cleanup on re-run.
 
-## Features
-1. **Auto Train** — Periodically awards Power with Heavy Hit multiplier and Rank multiplier.
-2. **Auto Roll** — Weighted roll with per-tier Pity tracking.
-3. **Auto Rank Up** — Automatically ranks up when Power meets threshold (resets Power only).
-4. **Settings GUI** — Clean toggle switches synced with player attributes (`Auto_Train`, `Auto_Roll`, `Auto_RankUp`).
-5. **Safe Re-run / Kill Old Instance** — Destroys previous `SettingsGui`, disconnects old `RBXScriptConnection`s, and cancels duplicate server threads via `task.cancel`.
+---
+
+## Core Features
+
+1. **Modular `AutoTrain` (`src/modules/AutoTrain.luau`)**
+   - Locates your own ship's `PunchBag` (`CollectionService:GetTagged("PunchBag")`), walks to `TrainConfig.StandCFrame`, and triggers `Remotes.TrainStart` cleanly so the game's native `TrainClient` handles legal `RepTime` punches with zero remote spam.
+   - Auto-claims `Remotes.TrainBoostOffer` via `Remotes.TrainBoostClaim`.
+   - Optional **Auto Buy / Equip Best Bag** via `Remotes.BuyBar` & `Remotes.EquipBag` using `Stats.Ore` and `OwnedBags`.
+2. **Modular `AutoRoll` (`src/modules/AutoRoll.luau`)**
+   - Monitors Core Reactor `RollState` (`Rolling` / `Held`), walks to your ship's `CollectPrompt` when ready, collects the weapon, and resumes training automatically.
+   - Displays live Reactor Level, last roll result, and per-tier Pity counters (`RollCount_*`).
+   - Optional **Auto Trait Reroll** (`OFF` by default) via `Remotes.TraitAction:InvokeServer("Roll")`.
+3. **Modular `AutoRankUp` (`src/modules/AutoRankUp.luau`)**
+   - Tracks `LocalPlayer.Stats.Power` against `RebirthConfig.Next(RebirthConfig.Of(LocalPlayer))` with a live progress bar and multiplier preview.
+   - Automatically invokes `Remotes.RebirthAction:InvokeServer("Rebirth")` when ready, plus a 1-click **Rank Up Now** button.
+4. **Synchronous Kill-Old-Instance Lifecycle**
+   - Registers `_G.__ROBLOX_AUTO_SYSTEM_STOP__` (and `getgenv` if available) so re-running synchronously destroys the old GUI, disconnects all `RBXScriptConnection`s, cancels all loops, and halts movement before starting fresh.
+
+---
+
+## Project Structure
+
+```text
+roblox-auto-system/
+├── src/
+│   ├── init.client.luau          # Entrypoint wiring AutoHub + modules
+│   ├── ui/
+│   │   └── AutoHub.luau          # Tabbed Hub UI + top-right pill + F6 hotkey
+│   └── modules/
+│       ├── AutoTrain.luau        # PunchBag training, boost claim & bag upgrade
+│       ├── AutoRoll.luau         # Core Reactor collect, Pity & optional trait roll
+│       └── AutoRankUp.luau       # RebirthConfig Power check & Auto Rank Up
+├── dist/
+│   └── RobloxAutoHub.lua         # Standalone single-file bundle (ready to run)
+├── .gitignore
+└── README.md
+```
+
+---
+
+## Quick Run (Standalone Bundle)
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/MatTew-png/roblox-auto-system/main/dist/RobloxAutoHub.lua?t=" .. tostring(os.time())))()
+```
+
+Press **`F6`** or click the top-right **`⚡ Auto Hub`** button to open/close the panel.
