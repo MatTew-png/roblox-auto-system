@@ -65,7 +65,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.2",
+	title = "Auto Hub v3.3",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -142,7 +142,7 @@ hub:refresh()
 print("[AutoHub v3.2] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "⚡ Auto Hub v3.2",
+		Title = "⚡ Auto Hub v3.3",
 		Text = "โหลดสำเร็จ! บินตีดาว+กดสกิลตรงระบบ+AutoSkip พร้อมใช้",
 		Duration = 4,
 	})

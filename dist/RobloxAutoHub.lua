@@ -702,12 +702,15 @@ __MODULES["core.Orchestrator"] = function()
 	function Orchestrator:getPlanetProgress()
 		local pc = Utils.getShared("PlanetConfig")
 		if not pc or type(pc.Planets) ~= "table" then
-			return 0, 61, nil, nil
+			return 0, 61, nil, nil, nil
 		end
 		local cleared = 0
 		local total = #pc.Planets
 		local highestUnlocked = nil
 		local nextUnobliterated = nil
+		local bestByPower = nil
+		local power = self:getPower()
+		local recMap = type(pc.Recommended) == "table" and pc.Recommended or nil
 
 		for _, def in ipairs(pc.Planets) do
 			local isUnlocked = true
@@ -715,7 +718,9 @@ __MODULES["core.Orchestrator"] = function()
 				local okU, resU = pcall(pc.Unlocked, LocalPlayer, def)
 				isUnlocked = okU and (resU == true)
 			end
-			local isOblit = LocalPlayer:GetAttribute("Obliterated_" .. tostring(def.Id)) == true
+			-- Verified from PlanetConfig.Unlocked L1662: Obliterated_<Id> is a NUMBER (kill count >= 1), not boolean true!
+			local obVal = LocalPlayer:GetAttribute("Obliterated_" .. tostring(def.Id))
+			local isOblit = (type(obVal) == "number" and obVal >= 1) or (obVal == true)
 			if isOblit then
 				cleared = cleared + 1
 			end
@@ -724,9 +729,13 @@ __MODULES["core.Orchestrator"] = function()
 				if not isOblit and not nextUnobliterated then
 					nextUnobliterated = def
 				end
+				local recPwr = recMap and tonumber(recMap[def.Id]) or 0
+				if power >= recPwr then
+					bestByPower = def
+				end
 			end
 		end
-		return cleared, total, highestUnlocked, nextUnobliterated
+		return cleared, total, highestUnlocked, nextUnobliterated, bestByPower
 	end
 
 	function Orchestrator:getRaidState()
@@ -1899,14 +1908,24 @@ __MODULES["modules.AutoCombat"] = function()
 	end
 
 	function AutoCombat:getDesiredPlanet()
-		local _, _, highestUnlocked, nextUnoblit = self.orch:getPlanetProgress()
+		local _, _, highestUnlocked, nextUnoblit, bestByPower = self.orch:getPlanetProgress()
+		local pc = Utils.getShared("PlanetConfig")
+		local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
+		local power = self.orch:getPower()
+
 		if self.config.TRAVEL_MODE == "Push" then
-			return nextUnoblit or highestUnlocked
+			-- Push next un-obliterated planet if Power is at least 25% of its Recommended Power (or always if no lower match)
+			if nextUnoblit then
+				local rec = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
+				if power >= rec * 0.25 or not bestByPower then
+					return nextUnoblit
+				end
+			end
+			return bestByPower or highestUnlocked
 		elseif self.config.TRAVEL_MODE == "Farm" then
-			return highestUnlocked
+			return bestByPower or highestUnlocked
 		end
 		local curId = self.orch:getCurrentPlanetId()
-		local pc = Utils.getShared("PlanetConfig")
 		if curId and pc and pc.ById then
 			return pc.ById[curId]
 		end
@@ -2547,8 +2566,11 @@ __MODULES["modules.AutoCombat"] = function()
 		return function()
 			local desired = self:getDesiredPlanet()
 			local dName = desired and tostring(desired.Name or desired.Id) or "-"
+			local pc = Utils.getShared("PlanetConfig")
+			local recPwr = (desired and pc and pc.Recommended) and tonumber(pc.Recommended[desired.Id]) or nil
+			local recTxt = recPwr and (" (Rec " .. Utils.fmtNum(recPwr) .. ")") or ""
 			local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
-			targetLbl.Text = string.format("Target: %s · ใช้: %s (เลือกเอง) · %s", dName, wName, self.config.TRAVEL_MODE)
+			targetLbl.Text = string.format("Target: %s%s · %s · %s", dName, recTxt, wName, self.config.TRAVEL_MODE)
 			statusLbl.Text = self.statusText
 
 			if self.config.ENABLED then
@@ -5333,7 +5355,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.2",
+	title = "Auto Hub v3.3",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -5410,7 +5432,7 @@ hub:refresh()
 print("[AutoHub v3.2] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "⚡ Auto Hub v3.2",
+		Title = "⚡ Auto Hub v3.3",
 		Text = "โหลดสำเร็จ! บินตีดาว+กดสกิลตรงระบบ+AutoSkip พร้อมใช้",
 		Duration = 4,
 	})

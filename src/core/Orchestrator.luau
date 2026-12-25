@@ -199,12 +199,15 @@ end
 function Orchestrator:getPlanetProgress()
 	local pc = Utils.getShared("PlanetConfig")
 	if not pc or type(pc.Planets) ~= "table" then
-		return 0, 61, nil, nil
+		return 0, 61, nil, nil, nil
 	end
 	local cleared = 0
 	local total = #pc.Planets
 	local highestUnlocked = nil
 	local nextUnobliterated = nil
+	local bestByPower = nil
+	local power = self:getPower()
+	local recMap = type(pc.Recommended) == "table" and pc.Recommended or nil
 
 	for _, def in ipairs(pc.Planets) do
 		local isUnlocked = true
@@ -212,7 +215,9 @@ function Orchestrator:getPlanetProgress()
 			local okU, resU = pcall(pc.Unlocked, LocalPlayer, def)
 			isUnlocked = okU and (resU == true)
 		end
-		local isOblit = LocalPlayer:GetAttribute("Obliterated_" .. tostring(def.Id)) == true
+		-- Verified from PlanetConfig.Unlocked L1662: Obliterated_<Id> is a NUMBER (kill count >= 1), not boolean true!
+		local obVal = LocalPlayer:GetAttribute("Obliterated_" .. tostring(def.Id))
+		local isOblit = (type(obVal) == "number" and obVal >= 1) or (obVal == true)
 		if isOblit then
 			cleared = cleared + 1
 		end
@@ -221,9 +226,13 @@ function Orchestrator:getPlanetProgress()
 			if not isOblit and not nextUnobliterated then
 				nextUnobliterated = def
 			end
+			local recPwr = recMap and tonumber(recMap[def.Id]) or 0
+			if power >= recPwr then
+				bestByPower = def
+			end
 		end
 	end
-	return cleared, total, highestUnlocked, nextUnobliterated
+	return cleared, total, highestUnlocked, nextUnobliterated, bestByPower
 end
 
 function Orchestrator:getRaidState()

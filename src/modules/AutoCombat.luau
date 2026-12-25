@@ -89,14 +89,24 @@ function AutoCombat:setStatus(text)
 end
 
 function AutoCombat:getDesiredPlanet()
-	local _, _, highestUnlocked, nextUnoblit = self.orch:getPlanetProgress()
+	local _, _, highestUnlocked, nextUnoblit, bestByPower = self.orch:getPlanetProgress()
+	local pc = Utils.getShared("PlanetConfig")
+	local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
+	local power = self.orch:getPower()
+
 	if self.config.TRAVEL_MODE == "Push" then
-		return nextUnoblit or highestUnlocked
+		-- Push next un-obliterated planet if Power is at least 25% of its Recommended Power (or always if no lower match)
+		if nextUnoblit then
+			local rec = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
+			if power >= rec * 0.25 or not bestByPower then
+				return nextUnoblit
+			end
+		end
+		return bestByPower or highestUnlocked
 	elseif self.config.TRAVEL_MODE == "Farm" then
-		return highestUnlocked
+		return bestByPower or highestUnlocked
 	end
 	local curId = self.orch:getCurrentPlanetId()
-	local pc = Utils.getShared("PlanetConfig")
 	if curId and pc and pc.ById then
 		return pc.ById[curId]
 	end
@@ -737,8 +747,11 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 	return function()
 		local desired = self:getDesiredPlanet()
 		local dName = desired and tostring(desired.Name or desired.Id) or "-"
+		local pc = Utils.getShared("PlanetConfig")
+		local recPwr = (desired and pc and pc.Recommended) and tonumber(pc.Recommended[desired.Id]) or nil
+		local recTxt = recPwr and (" (Rec " .. Utils.fmtNum(recPwr) .. ")") or ""
 		local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
-		targetLbl.Text = string.format("Target: %s · ใช้: %s (เลือกเอง) · %s", dName, wName, self.config.TRAVEL_MODE)
+		targetLbl.Text = string.format("Target: %s%s · %s · %s", dName, recTxt, wName, self.config.TRAVEL_MODE)
 		statusLbl.Text = self.statusText
 
 		if self.config.ENABLED then
