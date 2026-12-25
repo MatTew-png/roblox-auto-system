@@ -11,6 +11,7 @@
 local Players = game:GetService("Players")
 
 local Utils = require(script.Parent.Parent.core.Utils)
+local WeaponCatalog = require(script.Parent.Parent.core.WeaponCatalog)
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -65,6 +66,8 @@ function AutoCombat.new(orchestrator, overrides)
 		channelBusyUntil = 0,
 		skillCooldowns = {},
 		ringCursor = 1,
+		lastSkillCast = "-",
+		lastSkillLogged = "",
 		statusText = "ปิดอยู่",
 		running = false,
 		connections = {},
@@ -312,22 +315,32 @@ function AutoCombat:getActiveWeaponStyle()
 	if type(curWeapon) ~= "string" or curWeapon == "" then
 		return nil, nil
 	end
+	local sukunaForm = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
 	local wc = Utils.getShared("WeaponConfig")
-	if not wc or type(wc.ById) ~= "table" then
-		return curWeapon, nil
-	end
-	local def = wc.ById[curWeapon]
-	if not def then
-		return curWeapon, nil
-	end
-	if def.Forms then
-		local formIdx = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
-		local formDef = def.Forms[formIdx]
-		if formDef then
-			return curWeapon, formDef
+	if wc and type(wc.ById) == "table" then
+		local def = wc.ById[curWeapon]
+		if def then
+			if def.Forms then
+				local formDef = def.Forms[sukunaForm]
+				if formDef then
+					return curWeapon, formDef
+				end
+			end
+			return curWeapon, def
 		end
 	end
-	return curWeapon, def
+	-- Zero-require built-in catalog fallback (all 21 weapons + 3 Sukuna forms!)
+	local fallbackDef = WeaponCatalog.getStyle(curWeapon, sukunaForm)
+	return curWeapon, fallbackDef
+end
+
+function AutoCombat:recordSkillCast(weaponName, skillId, playerLv, reqLv)
+	self.lastSkillCast = tostring(skillId)
+	local tag = tostring(weaponName) .. ":" .. tostring(skillId)
+	if self.lastSkillLogged ~= tag then
+		self.lastSkillLogged = tag
+		print(string.format("[AutoCombat v3.5] Cast %s -> %s (Lv %d/%d)", tostring(weaponName), tostring(skillId), tonumber(playerLv) or 1, tonumber(reqLv) or 1))
+	end
 end
 
 function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
@@ -398,17 +411,20 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 
 				if fistLv >= hakiReq and hakiUntil <= serverNow + 1 and (now - (self.skillCooldowns["Fist_Haki"] or 0)) >= hakiCd then
 					self.skillCooldowns["Fist_Haki"] = now
+					self:recordSkillCast("Fist", "Haki", fistLv, hakiReq)
 					pcall(function()
 						fistSkill:FireServer("Haki")
 					end)
 				elseif fistLv >= stormReq and (now - (self.skillCooldowns["Fist_Storm"] or 0)) >= stormCd then
 					self.skillCooldowns["Fist_Storm"] = now
+					self:recordSkillCast("Fist", "Storm", fistLv, stormReq)
 					pcall(function()
 						fistSkill:FireServer("Storm", planetId, hitPos)
 					end)
 				elseif fistLv >= strikeReq and (now - (self.skillCooldowns["Fist_Strike"] or 0)) >= strikeCd then
 					self.skillCooldowns["Fist_Strike"] = now
 					self.fistStrikeBusyUntil = now + chargeTime + 0.45
+					self:recordSkillCast("Fist", "Strike", fistLv, strikeReq)
 					pcall(function()
 						fistSkill:FireServer("Charge")
 					end)
@@ -474,12 +490,14 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 						local localReady = (now - (self.skillCooldowns[cdKey] or 0)) >= effCd
 
 						if serverNow >= readyAt and localReady then
-							local pat = type(ab.Pattern) == "table" and ab.Pattern or {}
-							local kind = pat.Kind
+							local pat = type(ab.Pattern) == "table" and ab.Pattern or nil
+							local kind = (pat and pat.Kind) or ab.Kind
+							local isChannel = (pat and pat.Channel == true) or (ab.Channel == true)
 
 							if kind == "Form" then
 								if not (weaponId == "Titan" and LocalPlayer:GetAttribute("TitanForm") == true) then
 									self.skillCooldowns[cdKey] = now
+									self:recordSkillCast(weaponId, ab.Id, playerLv, reqLevel)
 									pcall(function()
 										weaponUse:FireServer(ab.Id, "", hrp.Position, Vector3.new(1, 0, 0))
 									end)
@@ -487,6 +505,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 								end
 							elseif kind == "Haki" then
 								self.skillCooldowns[cdKey] = now
+								self:recordSkillCast(weaponId, ab.Id, playerLv, reqLevel)
 								pcall(function()
 									weaponUse:FireServer(ab.Id, "", hrp.Position, Vector3.new(1, 0, 0))
 								end)
@@ -496,6 +515,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 								local maxClones = (weaponConfig and weaponConfig.Wukong and weaponConfig.Wukong.Clone and weaponConfig.Wukong.Clone.Max) or 3
 								if curClones < maxClones then
 									self.skillCooldowns[cdKey] = now
+									self:recordSkillCast(weaponId, ab.Id, playerLv, reqLevel)
 									pcall(function()
 										weaponUse:FireServer(ab.Id, "", hrp.Position, Vector3.new(1, 0, 0))
 									end)
@@ -508,12 +528,13 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 									rightVec = (baseRight * self.tiltSign + baseUp * 0.55).Unit
 								end
 								self.skillCooldowns[cdKey] = now
+								self:recordSkillCast(weaponId, ab.Id, playerLv, reqLevel)
 								pcall(function()
 									weaponUse:FireServer(ab.Id, planetId, hitPos, rightVec)
 								end)
 
-								if pat.Channel then
-									local dur = math.clamp((tonumber(pat.Start) or 0.3) + (tonumber(pat.Duration) or 2.0), 0.8, 3.5)
+								if isChannel then
+									local dur = math.clamp((pat and tonumber(pat.Start) or 0.3) + (pat and tonumber(pat.Duration) or 2.0), 0.8, 3.5)
 									self.channelBusyUntil = now + dur
 									local abId = ab.Id
 									task.spawn(function()
@@ -621,7 +642,10 @@ function AutoCombat:stepLoop()
 		return
 	end
 
-	self.orch:stopTrainingSafely()
+	if LocalPlayer:GetAttribute("TrainingBar") ~= nil then
+		self.orch:stopTrainingSafely()
+		task.wait(0.18)
+	end
 	self.orch:equipStoneFor("Combat")
 
 	-- Mastery Fast-Farm Mode: uses the exact same Step-Down Rotation Ring (highest-2..highest-7)!
@@ -815,8 +839,9 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		local desired = self:getDesiredPlanet()
 		local dName = desired and tostring(desired.Name or desired.Id) or "-"
 		local wId, hasM, curM, capM = self.orch:getEquippedMasteryInfo()
+		local wLv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. tostring(wId))) or 1
 		local mTxt = hasM and string.format("M%d/%d", curM, capM) or "NoM"
-		targetLbl.Text = string.format("Target: %s · %s (%s) · %s", dName, wId, mTxt, self.config.TRAVEL_MODE)
+		targetLbl.Text = string.format("%s · %s Lv%d (%s) · Last: %s", dName, wId, wLv, mTxt, tostring(self.lastSkillCast))
 		statusLbl.Text = self.statusText
 
 		if self.config.ENABLED then

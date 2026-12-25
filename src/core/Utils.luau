@@ -30,7 +30,7 @@ local Utils = {}
 
 Utils.CONFIG_FILE = "RobloxAutoHub_DPfP_v3.json"
 Utils._sharedCache = {}
-Utils._sharedTried = {}
+Utils._sharedFailAt = {}
 
 function Utils.make(className, props, parent)
 	local obj = Instance.new(className)
@@ -47,7 +47,8 @@ function Utils.getShared(name)
 	if Utils._sharedCache[name] ~= nil then
 		return Utils._sharedCache[name]
 	end
-	if Utils._sharedTried[name] then
+	local lastFail = Utils._sharedFailAt[name]
+	if lastFail and (os.clock() - lastFail) < 5.0 then
 		return nil
 	end
 	local shared = ReplicatedStorage:FindFirstChild("Shared")
@@ -58,12 +59,16 @@ function Utils.getShared(name)
 	if not mod or not mod:IsA("ModuleScript") then
 		return nil
 	end
-	Utils._sharedTried[name] = true
 	local ok, res = pcall(require, mod)
 	if ok and type(res) == "table" then
 		Utils._sharedCache[name] = res
+		Utils._sharedFailAt[name] = nil
 		return res
 	end
+	if not lastFail then
+		warn("[AutoHub] Shared require failed for " .. tostring(name) .. " (using built-in fallback): " .. tostring(res))
+	end
+	Utils._sharedFailAt[name] = os.clock()
 	return nil
 end
 

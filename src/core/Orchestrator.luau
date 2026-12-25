@@ -7,6 +7,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Utils = require(script.Parent.Utils)
+local WeaponCatalog = require(script.Parent.WeaponCatalog)
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -205,7 +206,7 @@ function Orchestrator:getCurrentPlanetId()
 	return nil
 end
 
--- Exact MasteryConfig inspection for currently equipped weapon (or Fist)
+-- Exact MasteryConfig inspection for currently equipped weapon (with zero-require fallback via WeaponCatalog!)
 function Orchestrator:getEquippedMasteryInfo()
 	local weaponId = LocalPlayer:GetAttribute("Weapon")
 	if type(weaponId) ~= "string" or weaponId == "" then
@@ -213,40 +214,61 @@ function Orchestrator:getEquippedMasteryInfo()
 	end
 	local mc = Utils.getShared("MasteryConfig")
 	local wm = Utils.getShared("WeaponMenu")
-	if not mc or type(mc.Has) ~= "function" then
+	if mc and type(mc.Has) == "function" then
+		local okHas, hasMastery = pcall(mc.Has, weaponId)
+		if not okHas or not hasMastery then
+			return weaponId, false, 10, 10, true
+		end
+		local lv = 1
+		if wm and wm.LevelOf then
+			local okL, valL = pcall(wm.LevelOf, LocalPlayer, weaponId)
+			if okL and type(valL) == "number" then
+				lv = valL
+			end
+		else
+			lv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. weaponId)) or 1
+		end
+		local attrName = (mc.Attribute and mc.Attribute(weaponId)) or ("Mastery_" .. weaponId)
+		local pts = tonumber(LocalPlayer:GetAttribute(attrName)) or 0
+		local cap = tonumber(mc.Cap) or 10
+		local curM = cap
+		if mc.Progress then
+			local okP, m = pcall(mc.Progress, weaponId, lv, pts)
+			if okP and type(m) == "number" then
+				curM = m
+			end
+		end
+		local isMaxed = curM >= cap
+		if mc.Maxed then
+			local okMax, resMax = pcall(mc.Maxed, weaponId, lv, pts)
+			if okMax and type(resMax) == "boolean" then
+				isMaxed = resMax
+			end
+		end
+		return weaponId, true, curM, cap, isMaxed
+	end
+
+	-- Zero-require built-in fallback using WeaponCatalog + Mastery_<id> attribute
+	local catEntry = WeaponCatalog.ById[weaponId]
+	local rarity = catEntry and catEntry.Rarity or "Common"
+	local hasM = (weaponId == "Fist") or ((WeaponCatalog.RARITY_ORDER[rarity] or 0) >= 1)
+	if not hasM then
 		return weaponId, false, 10, 10, true
 	end
-	local okHas, hasMastery = pcall(mc.Has, weaponId)
-	if not okHas or not hasMastery then
-		return weaponId, false, 10, 10, true
-	end
-	local lv = 1
-	if wm and wm.LevelOf then
-		local okL, valL = pcall(wm.LevelOf, LocalPlayer, weaponId)
-		if okL and type(valL) == "number" then
-			lv = valL
+	local pts = tonumber(LocalPlayer:GetAttribute("Mastery_" .. weaponId)) or 0
+	local goals = WeaponCatalog.MASTERY_GOALS[rarity] or WeaponCatalog.MASTERY_GOALS.Legendary
+	local startM = WeaponCatalog.MASTERY_START[rarity] or 1
+	local curM = startM
+	local rem = pts
+	while curM < 10 do
+		local g = goals[math.clamp(curM - startM + 1, 1, #goals)] or 60
+		if rem < g then
+			break
 		end
-	else
-		lv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. weaponId)) or 1
+		rem = rem - g
+		curM = curM + 1
 	end
-	local attrName = (mc.Attribute and mc.Attribute(weaponId)) or ("Mastery_" .. weaponId)
-	local pts = tonumber(LocalPlayer:GetAttribute(attrName)) or 0
-	local cap = tonumber(mc.Cap) or 10
-	local curM = cap
-	if mc.Progress then
-		local okP, m = pcall(mc.Progress, weaponId, lv, pts)
-		if okP and type(m) == "number" then
-			curM = m
-		end
-	end
-	local isMaxed = curM >= cap
-	if mc.Maxed then
-		local okMax, resMax = pcall(mc.Maxed, weaponId, lv, pts)
-		if okMax and type(resMax) == "boolean" then
-			isMaxed = resMax
-		end
-	end
-	return weaponId, true, curM, cap, isMaxed
+	return weaponId, true, curM, 10, curM >= 10
 end
 
 function Orchestrator:getPlanetProgress()
