@@ -3320,7 +3320,7 @@ __MODULES["ui.WindUIHub"] = function()
 					Icon = "zap",
 					CornerRadius = UDim.new(1, 0),
 					StrokeThickness = 2,
-					Enabled = true,
+					Enabled = false,
 					Draggable = true,
 					OnlyMobile = false,
 					Color = ColorSequence.new(
@@ -3337,6 +3337,13 @@ __MODULES["ui.WindUIHub"] = function()
 
 		pcall(function()
 			window:SetToggleKey((opts and opts.toggleKey) or Enum.KeyCode.F6)
+			-- Replace WindUI's destructive Close (which destroys the whole GUI) with a safe Hide/Minimize X button!
+			window:DisableTopbarButtons({ "Close" })
+			window:CreateTopbarButton("Hide", "x", function()
+				pcall(function()
+					window:Close()
+				end)
+			end, 999, nil, Color3.fromHex("#EF4444"))
 		end)
 
 		local self = setmetatable({
@@ -3353,7 +3360,64 @@ __MODULES["ui.WindUIHub"] = function()
 			tickerThread = nil,
 			raidTag = nil,
 			candyTag = nil,
+			dockGui = nil,
+			dockBadge = nil,
 		}, WindUIHub)
+
+		-- Persistent Top-Right Floating Toggle Pill (works on BOTH PC & Mobile — never disappears when minimized!)
+		pcall(function()
+			local pg = LocalPlayer:WaitForChild("PlayerGui")
+			local oldDock = pg:FindFirstChild("RobloxAutoHubDockGui")
+			if oldDock then
+				oldDock:Destroy()
+			end
+			local dockGui = Utils.make("ScreenGui", {
+				Name = "RobloxAutoHubDockGui",
+				ResetOnSpawn = false,
+				IgnoreGuiInset = true,
+				DisplayOrder = 110,
+				ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			}, pg)
+			local openBtn = Utils.make("TextButton", {
+				Name = "ToggleHubBtn",
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -86, 0, 12),
+				Size = UDim2.fromOffset(136, 36),
+				BackgroundColor3 = Color3.fromRGB(20, 24, 34),
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Font = Enum.Font.GothamBold,
+				Text = "⚡ Auto Hub",
+				TextSize = 13,
+				TextColor3 = Color3.fromRGB(248, 250, 252),
+			}, dockGui)
+			Utils.make("UICorner", { CornerRadius = UDim.new(0, 10) }, openBtn)
+			Utils.make("UIStroke", { Color = Color3.fromRGB(56, 189, 248), Thickness = 1.6 }, openBtn)
+
+			local badge = Utils.make("TextLabel", {
+				Name = "Badge",
+				Visible = false,
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, 5, 0, -6),
+				Size = UDim2.fromOffset(46, 17),
+				BackgroundColor3 = Color3.fromRGB(34, 197, 94),
+				BorderSizePixel = 0,
+				Font = Enum.Font.GothamBold,
+				Text = "0 ON",
+				TextSize = 10,
+				TextColor3 = Color3.fromRGB(255, 255, 255),
+				ZIndex = 5,
+			}, openBtn)
+			Utils.make("UICorner", { CornerRadius = UDim.new(1, 0) }, badge)
+
+			table.insert(self.connections, openBtn.Activated:Connect(function()
+				pcall(function()
+					self.window:Toggle()
+				end)
+			end))
+			self.dockGui = dockGui
+			self.dockBadge = badge
+		end)
 
 		-- Live Raid & Candy Topbar Tags
 		pcall(function()
@@ -4212,6 +4276,23 @@ __MODULES["ui.WindUIHub"] = function()
 			pcall(fn)
 		end
 
+		-- Update persistent top-right active module counter badge
+		if self.dockBadge then
+			local count = 0
+			for _, mod in pairs(self.mods) do
+				if mod and type(mod.isEnabled) == "function" then
+					local okOn, on = pcall(function()
+						return mod:isEnabled()
+					end)
+					if okOn and on then
+						count = count + 1
+					end
+				end
+			end
+			self.dockBadge.Visible = count > 0
+			self.dockBadge.Text = tostring(count) .. " ON"
+		end
+
 		self.syncing = false
 	end
 
@@ -4227,6 +4308,13 @@ __MODULES["ui.WindUIHub"] = function()
 			end)
 		end
 		table.clear(self.connections)
+		if self.dockGui and self.dockGui.Parent then
+			pcall(function()
+				self.dockGui:Destroy()
+			end)
+			self.dockGui = nil
+			self.dockBadge = nil
+		end
 		if self.settingsBtn and self.settingsBtn.Parent then
 			pcall(function()
 				self.settingsBtn:Destroy()
