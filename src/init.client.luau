@@ -1,9 +1,9 @@
 --[[
-	Roblox Auto System v4.1 — WindUI Edition (Pinned v1.6.66) + Automatic Stud-UI Fallback
-	- Primary UI: WindUI v1.6.66 (Sidebar, Search, Lucide Icons, Live Topbar Tags, Rank ProgressBar, 16 Themes)
-	- Automatic Fallback: Built-in Stud-UI AutoHub v4.0 (0 external deps) if WindUI cannot be fetched
-	- Full-loop Destroy Planets for Powers automation (v3.7 engine untouched)
-	- Pure Lua 5.1 / Luau compatible + synchronous hot-reload teardown
+	Roblox Auto System v4.6 (Stud-UI Edition) — Executor-Safe Full-Loop Client Entrypoint
+	- Instant 0ms Built-in Stud-UI with 6 live-switchable themes (Stud / Space / Lava / Candy / Frost / Royal)
+	- Zero external WindUI HttpGet dependencies (cleans up any leftover WindUI dock pill automatically)
+	- Includes full v4.5 engine: Weapon-scaled Recommended Power (Divine=0.40x), Smart Pair-Bag + Break-Even,
+	  12s Ore/s probe, exact DashPunch Charge->Boost(Q)->Hit(0.20) protocol, Step-Down Ring, Full Quest Drain & AutoSkip
 ]]
 
 local CLEANUP_KEY = "__ROBLOX_AUTO_SYSTEM_STOP__"
@@ -20,15 +20,24 @@ local function killPreviousInstance()
 		pcall(_G[CLEANUP_KEY])
 		_G[CLEANUP_KEY] = nil
 	end
+	-- Clean up any leftover WindUI dock pill from earlier sessions
+	pcall(function()
+		local pg = game:GetService("Players").LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			local oldDock = pg:FindFirstChild("RobloxAutoHubDockGui")
+			if oldDock then
+				oldDock:Destroy()
+			end
+		end
+	end)
 end
 killPreviousInstance()
 
-print("[AutoHub v4.1] Starting Destroy Planets Auto Hub (WindUI + Stud-UI Fallback)...")
+print("[AutoHub v4.6] Starting Destroy Planets Auto Hub (Stud-UI Edition)...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
 local AutoHub = require(script.ui.AutoHub)
-local WindUIHub = require(script.ui.WindUIHub)
 local Dashboard = require(script.modules.Dashboard)
 local AutoCombat = require(script.modules.AutoCombat)
 local AutoTrain = require(script.modules.AutoTrain)
@@ -64,118 +73,73 @@ if saved then
 	end)
 end
 
-local activeHub = nil
-local uiMode = "WindUI"
-
-local function mountBuiltinHub()
-	if activeHub then
-		pcall(function()
-			activeHub:destroy()
-		end)
-		activeHub = nil
-	end
-	local hub = AutoHub.new({
-		guiName = "RobloxAutoHubGui",
-		title = "Auto Hub v4.5",
-		toggleKey = Enum.KeyCode.F6,
-		orchestrator = orch,
-		theme = orch.uiTheme,
-	})
-	hub:addTab({
-		id = "home",
-		label = "🏠 Home",
-		isActive = function() return dashboard:isEnabled() end,
-		mount = function(page, palette, onChanged) return dashboard:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "combat",
-		label = "⚔️ Combat",
-		isActive = function() return autoCombat:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoCombat:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "train",
-		label = "🥊 Train",
-		isActive = function() return autoTrain:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoTrain:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "economy",
-		label = "💰 Econ",
-		isActive = function() return autoEconomy:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoEconomy:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "events",
-		label = "⏱️ Events",
-		isActive = function() return autoEvents:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoEvents:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "roll",
-		label = "🎲 Roll",
-		isActive = function() return autoRoll:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoRoll:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "rank",
-		label = "⬆️ Rank",
-		isActive = function() return autoRankUp:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoRankUp:mountTab(page, palette, onChanged) end,
-	})
-	hub:addTab({
-		id = "skip",
-		label = "⏭️ Skip",
-		isActive = function() return autoSkip:isEnabled() end,
-		mount = function(page, palette, onChanged) return autoSkip:mountTab(page, palette, onChanged) end,
-	})
-	activeHub = hub
-	uiMode = "StudUI"
-	hub:refresh()
-	return hub
-end
-
-local windHub, windErr = WindUIHub.tryCreate({
-	title = "Auto Hub v4.5",
+local hub = AutoHub.new({
+	guiName = "RobloxAutoHubGui",
+	title = "Auto Hub v4.6",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
-	modules = {
-		dashboard = dashboard,
-		combat = autoCombat,
-		train = autoTrain,
-		economy = autoEconomy,
-		events = autoEvents,
-		roll = autoRoll,
-		rank = autoRankUp,
-		skip = autoSkip,
-	},
-	onSwitchBuiltin = function()
-		mountBuiltinHub()
-		pcall(function()
-			game:GetService("StarterGui"):SetCore("SendNotification", {
-				Title = "🧱 Auto Hub v4.1 (Stud-UI)",
-				Text = "สลับมาใช้หน้าต่าง Stud-UI (Built-in) เรียบร้อยแล้ว",
-				Duration = 3,
-			})
-		end)
-	end,
+	theme = orch.uiTheme,
 })
 
-if windHub then
-	activeHub = windHub
-	uiMode = "WindUI"
-else
-	warn("[AutoHub v4.1] WindUI unavailable (" .. tostring(windErr) .. "), falling back to Built-in Stud-UI!")
-	mountBuiltinHub()
-end
-
 orch:onChange(function()
-	if activeHub and type(activeHub.refresh) == "function" then
-		pcall(function()
-			activeHub:refresh()
-		end)
-	end
+	hub:refresh()
 end)
+
+hub:addTab({
+	id = "home",
+	label = "🏠 Home",
+	isActive = function() return dashboard:isEnabled() end,
+	mount = function(page, palette, onChanged) return dashboard:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "combat",
+	label = "⚔️ Combat",
+	isActive = function() return autoCombat:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoCombat:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "train",
+	label = "🥊 Train",
+	isActive = function() return autoTrain:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoTrain:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "economy",
+	label = "💰 Econ",
+	isActive = function() return autoEconomy:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoEconomy:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "events",
+	label = "⏱️ Events",
+	isActive = function() return autoEvents:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoEvents:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "roll",
+	label = "🎲 Roll",
+	isActive = function() return autoRoll:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoRoll:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "rank",
+	label = "⬆️ Rank",
+	isActive = function() return autoRankUp:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoRankUp:mountTab(page, palette, onChanged) end,
+})
+
+hub:addTab({
+	id = "skip",
+	label = "⏭️ Skip",
+	isActive = function() return autoSkip:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoSkip:mountTab(page, palette, onChanged) end,
+})
 
 autoSkip:start()
 autoTrain:start()
@@ -184,33 +148,16 @@ autoEconomy:start()
 autoEvents:start()
 autoRoll:start()
 autoRankUp:start()
+hub:refresh()
 
-if activeHub and type(activeHub.refresh) == "function" then
-	pcall(function()
-		activeHub:refresh()
-	end)
-end
-
-if uiMode == "WindUI" then
-	print("[AutoHub v4.1] Ready with WindUI v1.6.66! Press F6 to toggle.")
-	pcall(function()
-		activeHub:notify(
-			"⚡ Auto Hub v4.1 (WindUI)",
-			"โหลด WindUI v1.6.66 สำเร็จ! กด F6 ซ่อน/เปิด หรือเปลี่ยน 16 ธีมได้ในแท็บ Skip & UI",
-			"zap",
-			4
-		)
-	end)
-else
-	print("[AutoHub v4.1] Ready with Built-in Stud-UI fallback! Press F6 to toggle.")
-	pcall(function()
-		game:GetService("StarterGui"):SetCore("SendNotification", {
-			Title = "🧱 Auto Hub v4.1 (Fallback)",
-			Text = "โหลด WindUI ไม่ได้ → สลับมาใช้หน้าต่าง Stud-UI ให้อัตโนมัติแล้ว!",
-			Duration = 4,
-		})
-	end)
-end
+print("[AutoHub v4.6] Ready! Press F6 or click top-right '⚡ Auto Hub v4' button.")
+pcall(function()
+	game:GetService("StarterGui"):SetCore("SendNotification", {
+		Title = "🧱 Auto Hub v4.6 (Stud-UI)",
+		Text = "กลับมาใช้ Stud-UI เปลี่ยนได้ 6 ธีม + เอนจิน v4.5 ครบทั้งหมด!",
+		Duration = 4,
+	})
+end)
 
 local function stopAll()
 	pcall(function() autoSkip:destroy() end)
@@ -221,10 +168,7 @@ local function stopAll()
 	pcall(function() autoRoll:destroy() end)
 	pcall(function() autoRankUp:destroy() end)
 	pcall(function() dashboard:destroy() end)
-	if activeHub then
-		pcall(function() activeHub:destroy() end)
-		activeHub = nil
-	end
+	pcall(function() hub:destroy() end)
 	pcall(function() orch:destroy() end)
 	if _G[CLEANUP_KEY] == stopAll then
 		_G[CLEANUP_KEY] = nil
