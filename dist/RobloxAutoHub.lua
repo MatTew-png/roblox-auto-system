@@ -6826,11 +6826,17 @@ __MODULES["modules.AutoEvents"] = function()
 		local now = os.clock()
 		local serverNow = workspace:GetServerTimeNow()
 
-		-- Join the event automatically once it opens
+		-- Join the event automatically once it opens (wait for TrainingBar to clear, matching TreePopClient!)
 		if not inTree then
 			if (now - self.lastTreeJoinAt) >= 2.0 then
 				self.lastTreeJoinAt = now
-				self.orch:stopTrainingSafely()
+				if LocalPlayer:GetAttribute("TrainingBar") ~= nil then
+					self.orch:stopTrainingSafely()
+					local wStart = os.clock()
+					while LocalPlayer:GetAttribute("TrainingBar") ~= nil and (os.clock() - wStart) < 1.5 do
+						task.wait(0.05)
+					end
+				end
 				pcall(function()
 					action:FireServer("Join")
 				end)
