@@ -282,6 +282,29 @@ function Orchestrator:getEquippedMasteryInfo()
 	return weaponId, true, curM, 10, curM >= 10
 end
 
+local WEAPON_REC_FACTOR = {
+	Common = 1.00,
+	Rare = 1.00,
+	Epic = 1.00,
+	Legendary = 0.90,
+	Mythic = 0.80,
+	Celestial = 0.70,
+	Planetary = 0.55,
+	Divine = 0.40,
+	Transcendent = 0.35,
+}
+
+-- Accounts for weapon DPS (StrengthExp=1.2): a Divine World Eater (700 Rock/s) shreds planets well below soft Recommended!
+function Orchestrator:getWeaponRecFactor()
+	local wId = LocalPlayer:GetAttribute("Weapon")
+	if type(wId) ~= "string" or wId == "" then
+		wId = "Fist"
+	end
+	local entry = WeaponCatalog.ById[wId]
+	local rarity = (entry and entry.Rarity) or "Common"
+	return WEAPON_REC_FACTOR[rarity] or 1.00, wId, rarity
+end
+
 function Orchestrator:getPlanetProgress()
 	local pc = Utils.getShared("PlanetConfig")
 	if not pc or type(pc.Planets) ~= "table" then
@@ -294,6 +317,7 @@ function Orchestrator:getPlanetProgress()
 	local nextUnobliterated = nil
 	local bestByPower = nil
 	local power = self:getPower()
+	local recFactor = self:getWeaponRecFactor()
 	local recMap = type(pc.Recommended) == "table" and pc.Recommended or nil
 
 	for idx, def in ipairs(pc.Planets) do
@@ -314,7 +338,7 @@ function Orchestrator:getPlanetProgress()
 				nextUnobliterated = def
 			end
 			local recPwr = recMap and tonumber(recMap[def.Id]) or 0
-			if power >= recPwr then
+			if power >= (recPwr * recFactor) then
 				bestByPower = def
 			end
 		end
@@ -386,8 +410,9 @@ function Orchestrator:decideGoal()
 	local pc = Utils.getShared("PlanetConfig")
 	local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
 	local power = self:getPower()
+	local recFactor = self:getWeaponRecFactor()
 
-	-- Priority 2: If Power reaches Recommended Power of the next un-obliterated planet (or already damaging it with >= 80% rec), obliterate it!
+	-- Priority 2: Push next un-obliterated planet using weapon-scaled Recommended Power (or finish mid-kill >= 35% of effRec!)
 	local function isPlanetRegrowing(pid)
 		local planets = workspace:FindFirstChild("Planets")
 		local pObj = planets and planets:FindFirstChild(pid)
@@ -402,23 +427,24 @@ function Orchestrator:decideGoal()
 	end
 
 	if nextUnoblit then
-		local recNext = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
+		local rawRec = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
+		local effRec = rawRec * recFactor
 		local planets = workspace:FindFirstChild("Planets")
 		local pObj = planets and planets:FindFirstChild(nextUnoblit.Id)
 		local midKill = false
-		if pObj and pObj:GetAttribute("Obliterated") ~= true and power >= recNext * 0.35 then
+		if pObj and pObj:GetAttribute("Obliterated") ~= true and power >= effRec * 0.35 then
 			local hp = tonumber(pObj:GetAttribute("Health")) or 1
 			local hpMax = tonumber(pObj:GetAttribute("HealthMax")) or 1
 			if hpMax > 0 and (hp / hpMax) < 0.96 then
 				midKill = true
 			end
 		end
-		if power >= recNext or midKill then
+		if power >= effRec or midKill then
 			if isPlanetRegrowing(nextUnoblit.Id) then
 				self.currentGoalLabel = "รอดาว " .. tostring(nextUnoblit.Name or nextUnoblit.Id) .. " เกิด → ซ้อมหมัดรอ!"
 				return "Train", nil
 			end
-			self.currentGoalLabel = string.format("ตีปลดดาว %s (%.0f%% ของแนะนำ)", tostring(nextUnoblit.Name or nextUnoblit.Id), recNext > 0 and (power / recNext) * 100 or 100)
+			self.currentGoalLabel = string.format("ตีปลดดาว %s (เป้าอาวุธ %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(effRec))
 			return "PushPlanet", nextUnoblit
 		end
 	end
@@ -432,7 +458,8 @@ function Orchestrator:decideGoal()
 	local ore = self:getOre()
 	local strategy = self.farmStrategy or "Smart"
 	local nextRankReq = self:getNextRankReq()
-	local targetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+	local rawTargetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+	local targetRec = rawTargetRec and (rawTargetRec * recFactor) or nil
 
 	-- Update live exponential-smoothed Power/s & Ore/s rates (guarded against resets & idle)
 	self:sampleRates()
@@ -448,7 +475,7 @@ function Orchestrator:decideGoal()
 	end
 
 	if combatMod.config.AUTO_BAG_ORE and nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and bestByPower then
-		local recFarm = recMap and tonumber(recMap[bestByPower.Id]) or 0
+		local recFarm = (recMap and tonumber(recMap[bestByPower.Id]) or 0) * recFactor
 		if power >= recFarm then
 			local shouldFarmBag = false
 			local reasonLabel = nil
@@ -583,7 +610,9 @@ function Orchestrator:getGoalSnapshot()
 	local _, _, highestUnlocked, nextUnoblit = self:getPlanetProgress()
 	local pc = Utils.getShared("PlanetConfig")
 	local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
-	local targetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+	local recFactor = self:getWeaponRecFactor()
+	local rawTargetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+	local targetRec = rawTargetRec and (rawTargetRec * recFactor) or nil
 	local wId, hasM, curM, capM, isMaxed = self:getEquippedMasteryInfo()
 
 	local tc = Utils.getShared("TrainConfig")
