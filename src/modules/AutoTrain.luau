@@ -74,19 +74,21 @@ function AutoTrain.new(overrides: { [string]: any }?)
 		end
 	end
 
-	local shared = ReplicatedStorage:WaitForChild("Shared")
-	local remotes = ReplicatedStorage:WaitForChild("Remotes")
-	local trainConfig = require(shared:WaitForChild("TrainConfig") :: ModuleScript) :: any
+	local shared = ReplicatedStorage:WaitForChild("Shared", 5)
+	local remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
+	local okCfg, trainConfig = pcall(function()
+		return shared and require(shared:WaitForChild("TrainConfig", 5) :: ModuleScript)
+	end)
 
 	local self = setmetatable({
 		config = cfg :: Config,
-		trainConfig = trainConfig,
-		trainStart = remotes:WaitForChild("TrainStart") :: RemoteEvent,
-		trainStop = remotes:WaitForChild("TrainStop") :: RemoteEvent,
-		trainBoostOffer = remotes:FindFirstChild("TrainBoostOffer") :: RemoteEvent?,
-		trainBoostClaim = remotes:FindFirstChild("TrainBoostClaim") :: RemoteEvent?,
-		buyBar = remotes:FindFirstChild("BuyBar") :: RemoteFunction?,
-		equipBag = remotes:FindFirstChild("EquipBag") :: RemoteFunction?,
+		trainConfig = if okCfg and type(trainConfig) == "table" then trainConfig else nil,
+		trainStart = (remotes and remotes:WaitForChild("TrainStart", 5)) :: RemoteEvent?,
+		trainStop = (remotes and remotes:WaitForChild("TrainStop", 5)) :: RemoteEvent?,
+		trainBoostOffer = (remotes and remotes:FindFirstChild("TrainBoostOffer")) :: RemoteEvent?,
+		trainBoostClaim = (remotes and remotes:FindFirstChild("TrainBoostClaim")) :: RemoteEvent?,
+		buyBar = (remotes and remotes:FindFirstChild("BuyBar")) :: RemoteFunction?,
+		equipBag = (remotes and remotes:FindFirstChild("EquipBag")) :: RemoteFunction?,
 		pausedByOther = false,
 		lastStartAttempt = 0,
 		lastBagCheck = 0,
@@ -352,9 +354,11 @@ function AutoTrain:tryUpgradeBag()
 end
 
 function AutoTrain:stopTrainingNow()
-	pcall(function()
-		self.trainStop:FireServer()
-	end)
+	if self.trainStop then
+		pcall(function()
+			(self.trainStop :: RemoteEvent):FireServer()
+		end)
+	end
 end
 
 function AutoTrain:stepLoop()
@@ -405,11 +409,11 @@ function AutoTrain:stepLoop()
 	end
 
 	local now = os.clock()
-	if (now - self.lastStartAttempt) >= self.config.RETRY_INTERVAL then
+	if self.trainStart and (now - self.lastStartAttempt) >= self.config.RETRY_INTERVAL then
 		self.lastStartAttempt = now
 		self:setStatus("เริ่มซ้อมที่กระสอบ...")
 		pcall(function()
-			self.trainStart:FireServer(bag)
+			(self.trainStart :: RemoteEvent):FireServer(bag)
 		end)
 	end
 	task.wait(0.35)
@@ -573,9 +577,9 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 		task.spawn(function()
 			local bag, base = self:findMyPunchBag()
 			if bag and base then
-				if self:walkToBag(base) then
+				if self:walkToBag(base) and self.trainStart then
 					pcall(function()
-						self.trainStart:FireServer(bag)
+						(self.trainStart :: RemoteEvent):FireServer(bag)
 					end)
 				end
 			end

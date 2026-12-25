@@ -62,15 +62,16 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 	local gui = make("ScreenGui", {
 		Name = guiName,
 		ResetOnSpawn = false,
-		DisplayOrder = 45,
+		IgnoreGuiInset = true,
+		DisplayOrder = 100,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	}, PlayerGui) :: ScreenGui
 
 	local openBtn = make("TextButton", {
 		Name = "ToggleHubBtn",
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -16, 0, 14),
-		Size = UDim2.fromOffset(122, 34),
+		Position = UDim2.new(1, -86, 0, 12),
+		Size = UDim2.fromOffset(118, 34),
 		BackgroundColor3 = PALETTE.Panel,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
@@ -100,7 +101,7 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 
 	local panel = make("Frame", {
 		Name = "HubPanel",
-		Visible = false,
+		Visible = true,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(370, 320),
@@ -173,7 +174,56 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		pages = {} :: { [string]: Frame },
 		refreshers = {} :: { () -> () },
 		connections = {} :: { RBXScriptConnection },
+		settingsBtn = nil :: TextButton?,
 	}, AutoHub)
+
+	-- Mount an "⚡ Auto Hub" shortcut right inside the game's Settings header (left of the red X button)
+	local function mountSettingsHeaderBtn()
+		local settingsGui = PlayerGui:FindFirstChild("Settings")
+		local holder = settingsGui and settingsGui:FindFirstChild("Holder")
+		local sPanel = holder and holder:FindFirstChild("Panel")
+		local sHeader = sPanel and sPanel:FindFirstChild("Header")
+		if not sHeader or not sHeader:IsA("GuiObject") then
+			return
+		end
+		local existing = sHeader:FindFirstChild("AutoHubHeaderBtn")
+		if existing then
+			existing:Destroy()
+		end
+		local btn = make("TextButton", {
+			Name = "AutoHubHeaderBtn",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -86, 0.5, 0),
+			Size = UDim2.fromOffset(190, 54),
+			BackgroundColor3 = PALETTE.AccentDim,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Font = Enum.Font.GothamBold,
+			Text = "⚡ Auto Hub",
+			TextSize = 26,
+			TextColor3 = PALETTE.TextMain,
+			ZIndex = 9,
+		}, sHeader) :: TextButton
+		make("UICorner", { CornerRadius = UDim.new(0, 10) }, btn)
+		make("UIStroke", { Color = PALETTE.Accent, Thickness = 2 }, btn)
+		self.settingsBtn = btn
+		table.insert(self.connections, btn.Activated:Connect(function()
+			local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+			local toggleSettings = ps and ps:FindFirstChild("ToggleSettings")
+			if toggleSettings and toggleSettings:IsA("BindableEvent") then
+				toggleSettings:Fire()
+			elseif settingsGui and settingsGui:IsA("ScreenGui") then
+				settingsGui.Enabled = false
+			end
+			self:setOpen(true)
+		end))
+	end
+	mountSettingsHeaderBtn()
+	table.insert(self.connections, PlayerGui.ChildAdded:Connect(function(child)
+		if child.Name == "Settings" then
+			task.delay(0.2, mountSettingsHeaderBtn)
+		end
+	end))
 
 	table.insert(self.connections, openBtn.Activated:Connect(function()
 		self:setOpen(not self.panel.Visible)
@@ -284,6 +334,10 @@ function AutoHub:destroy()
 		conn:Disconnect()
 	end
 	table.clear(self.connections)
+	if self.settingsBtn and self.settingsBtn.Parent then
+		self.settingsBtn:Destroy()
+		self.settingsBtn = nil
+	end
 	if self.gui and self.gui.Parent then
 		self.gui:Destroy()
 	end

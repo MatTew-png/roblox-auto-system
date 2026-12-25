@@ -50,18 +50,20 @@ function AutoRoll.new(overrides: { [string]: any }?)
 		end
 	end
 
-	local shared = ReplicatedStorage:WaitForChild("Shared")
-	local remotes = ReplicatedStorage:WaitForChild("Remotes")
-	local rollConfig = require(shared:WaitForChild("RollConfig") :: ModuleScript) :: any
+	local shared = ReplicatedStorage:WaitForChild("Shared", 5)
+	local remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
+	local okRollCfg, rollConfig = pcall(function()
+		return shared and require(shared:WaitForChild("RollConfig", 5) :: ModuleScript)
+	end)
 	local okWm, weaponMenu = pcall(function()
-		return require(shared:WaitForChild("WeaponMenu", 5) :: ModuleScript)
+		return shared and require(shared:WaitForChild("WeaponMenu", 5) :: ModuleScript)
 	end)
 
 	local self = setmetatable({
 		config = cfg :: Config,
-		rollConfig = rollConfig,
-		weaponMenu = if okWm then weaponMenu else nil,
-		traitAction = remotes:FindFirstChild("TraitAction") :: RemoteFunction?,
+		rollConfig = if okRollCfg and type(rollConfig) == "table" then rollConfig else nil,
+		weaponMenu = if okWm and type(weaponMenu) == "table" then weaponMenu else nil,
+		traitAction = (remotes and remotes:FindFirstChild("TraitAction")) :: RemoteFunction?,
 		trainModule = nil :: any,
 		lastCollectAt = 0,
 		lastTraitAt = 0,

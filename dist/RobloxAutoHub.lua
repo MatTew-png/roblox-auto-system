@@ -40,27 +40,34 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local Shared = ReplicatedStorage:WaitForChild("Shared", 5)
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
 
-local TrainConfig = require(Shared:WaitForChild("TrainConfig"))
-local RollConfig = require(Shared:WaitForChild("RollConfig"))
-local RebirthConfig = require(Shared:WaitForChild("RebirthConfig"))
-local okWm, WeaponMenu = pcall(function()
-	return require(Shared:WaitForChild("WeaponMenu", 5))
-end)
-if not okWm then
-	WeaponMenu = nil
+local function safeRequire(parent, name)
+	if not parent then
+		return nil
+	end
+	local mod = parent:WaitForChild(name, 5)
+	if not mod then
+		return nil
+	end
+	local ok, res = pcall(require, mod)
+	return (ok and type(res) == "table") and res or nil
 end
 
-local TrainStart = Remotes:WaitForChild("TrainStart")
-local TrainStop = Remotes:WaitForChild("TrainStop")
-local TrainBoostOffer = Remotes:FindFirstChild("TrainBoostOffer")
-local TrainBoostClaim = Remotes:FindFirstChild("TrainBoostClaim")
-local BuyBar = Remotes:FindFirstChild("BuyBar")
-local EquipBag = Remotes:FindFirstChild("EquipBag")
-local TraitAction = Remotes:FindFirstChild("TraitAction")
-local RebirthAction = Remotes:WaitForChild("RebirthAction")
+local TrainConfig = safeRequire(Shared, "TrainConfig")
+local RollConfig = safeRequire(Shared, "RollConfig")
+local RebirthConfig = safeRequire(Shared, "RebirthConfig")
+local WeaponMenu = safeRequire(Shared, "WeaponMenu")
+
+local TrainStart = Remotes and Remotes:WaitForChild("TrainStart", 5) or nil
+local TrainStop = Remotes and Remotes:WaitForChild("TrainStop", 5) or nil
+local TrainBoostOffer = Remotes and Remotes:FindFirstChild("TrainBoostOffer") or nil
+local TrainBoostClaim = Remotes and Remotes:FindFirstChild("TrainBoostClaim") or nil
+local BuyBar = Remotes and Remotes:FindFirstChild("BuyBar") or nil
+local EquipBag = Remotes and Remotes:FindFirstChild("EquipBag") or nil
+local TraitAction = Remotes and Remotes:FindFirstChild("TraitAction") or nil
+local RebirthAction = Remotes and Remotes:WaitForChild("RebirthAction", 5) or nil
 
 local GUI_NAME = "RobloxAutoHubGui"
 local GUI_TOGGLE_KEY = Enum.KeyCode.F6
@@ -403,9 +410,11 @@ function AutoTrain.tryUpgradeBag()
 end
 
 function AutoTrain.stopTrainingNow()
-	pcall(function()
-		TrainStop:FireServer()
-	end)
+	if TrainStop then
+		pcall(function()
+			TrainStop:FireServer()
+		end)
+	end
 end
 
 function AutoTrain.stepLoop()
@@ -455,7 +464,7 @@ function AutoTrain.stepLoop()
 	end
 
 	local now = os.clock()
-	if (now - AutoTrain.lastStartAttempt) >= TRAIN_CFG.RETRY_INTERVAL then
+	if TrainStart and (now - AutoTrain.lastStartAttempt) >= TRAIN_CFG.RETRY_INTERVAL then
 		AutoTrain.lastStartAttempt = now
 		AutoTrain.setStatus("เริ่มซ้อมที่กระสอบ...")
 		pcall(function()
@@ -647,16 +656,21 @@ function AutoRankUp.getPower()
 end
 
 function AutoRankUp.getRankInfo()
-	local rank = RebirthConfig.Of and RebirthConfig.Of(LocalPlayer) or (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
-	local nextReq = RebirthConfig.Next and RebirthConfig.Next(rank) or nil
-	local mult = RebirthConfig.Multiplier and RebirthConfig.Multiplier(rank) or 1
-	local nextMult = RebirthConfig.Multiplier and RebirthConfig.Multiplier(rank + 1) or mult
-	local rankName = RebirthConfig.RankName and tostring(RebirthConfig.RankName(rank)) or ("Rank " .. tostring(rank))
+	local rc = RebirthConfig
+	local rank = (rc and rc.Of) and rc.Of(LocalPlayer) or (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
+	local nextReq = (rc and rc.Next) and rc.Next(rank) or nil
+	local mult = (rc and rc.Multiplier) and rc.Multiplier(rank) or 1
+	local nextMult = (rc and rc.Multiplier) and rc.Multiplier(rank + 1) or mult
+	local rankName = (rc and rc.RankName) and tostring(rc.RankName(rank)) or ("Rank " .. tostring(rank))
 	return rank, nextReq, mult, nextMult, rankName
 end
 
 function AutoRankUp.tryRankUp(force)
 	if AutoRankUp.busy then
+		return false
+	end
+	if not RebirthAction then
+		AutoRankUp.setStatus("ไม่พบ RebirthAction Remote")
 		return false
 	end
 	local now = os.clock()
@@ -665,13 +679,13 @@ function AutoRankUp.tryRankUp(force)
 	end
 
 	local _, nextReq = AutoRankUp.getRankInfo()
-	if not nextReq then
+	if RebirthConfig and not nextReq then
 		AutoRankUp.setStatus("ถึง Rank สูงสุดแล้ว!")
 		return false
 	end
 
 	local power = AutoRankUp.getPower()
-	if power < nextReq then
+	if nextReq and power < nextReq then
 		if force then
 			AutoRankUp.setStatus(string.format("Power ยังไม่พอ (%s / %s)", fmtNum(power), fmtNum(nextReq)))
 		end
@@ -687,7 +701,8 @@ function AutoRankUp.tryRankUp(force)
 	AutoRankUp.busy = false
 
 	if ok and type(res) == "table" and res.Ok then
-		local newRank = RebirthConfig.Of and RebirthConfig.Of(LocalPlayer) or (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
+		local rc = RebirthConfig
+		local newRank = (rc and rc.Of) and rc.Of(LocalPlayer) or (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
 		AutoRankUp.setStatus(string.format("Rank Up สำเร็จ → Rank %d!", newRank))
 		return true
 	end
@@ -703,13 +718,13 @@ function AutoRankUp.stepLoop()
 		return
 	end
 	local _, nextReq = AutoRankUp.getRankInfo()
-	if not nextReq then
+	if RebirthConfig and not nextReq then
 		AutoRankUp.setStatus("ถึง Rank สูงสุดแล้ว!")
 		task.wait(2.0)
 		return
 	end
 	local power = AutoRankUp.getPower()
-	if power >= nextReq then
+	if not nextReq or power >= nextReq then
 		AutoRankUp.tryRankUp(false)
 	else
 		local pct = math.clamp((power / math.max(1, nextReq)) * 100, 0, 100)
@@ -729,15 +744,16 @@ end
 local gui = make("ScreenGui", {
 	Name = GUI_NAME,
 	ResetOnSpawn = false,
-	DisplayOrder = 45,
+	IgnoreGuiInset = true,
+	DisplayOrder = 100,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, PlayerGui)
 
 local openBtn = make("TextButton", {
 	Name = "ToggleHubBtn",
 	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, -16, 0, 14),
-	Size = UDim2.fromOffset(122, 34),
+	Position = UDim2.new(1, -86, 0, 12),
+	Size = UDim2.fromOffset(118, 34),
 	BackgroundColor3 = PALETTE.Panel,
 	BorderSizePixel = 0,
 	AutoButtonColor = false,
@@ -767,7 +783,7 @@ make("UICorner", { CornerRadius = UDim.new(1, 0) }, badge)
 
 local panel = make("Frame", {
 	Name = "HubPanel",
-	Visible = false,
+	Visible = true,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromScale(0.5, 0.5),
 	Size = UDim2.fromOffset(370, 320),
@@ -789,7 +805,7 @@ make("TextLabel", {
 	Position = UDim2.fromOffset(14, 0),
 	Size = UDim2.new(1, -56, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ Auto Hub v2.0",
+	Text = "⚡ Auto Hub v2.1",
 	TextSize = 15,
 	TextColor3 = PALETTE.Accent,
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -1272,6 +1288,55 @@ refreshUI = function()
 	badge.Text = tostring(activeCount) .. " ON"
 end
 
+local settingsHeaderBtn = nil
+local function mountSettingsHeaderBtn()
+	local settingsGui = PlayerGui:FindFirstChild("Settings")
+	local holder = settingsGui and settingsGui:FindFirstChild("Holder")
+	local sPanel = holder and holder:FindFirstChild("Panel")
+	local sHeader = sPanel and sPanel:FindFirstChild("Header")
+	if not sHeader or not sHeader:IsA("GuiObject") then
+		return
+	end
+	local existing = sHeader:FindFirstChild("AutoHubHeaderBtn")
+	if existing then
+		existing:Destroy()
+	end
+	local btn = make("TextButton", {
+		Name = "AutoHubHeaderBtn",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -86, 0.5, 0),
+		Size = UDim2.fromOffset(190, 54),
+		BackgroundColor3 = PALETTE.AccentDim,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = Enum.Font.GothamBold,
+		Text = "⚡ Auto Hub",
+		TextSize = 26,
+		TextColor3 = PALETTE.TextMain,
+		ZIndex = 9,
+	}, sHeader)
+	make("UICorner", { CornerRadius = UDim.new(0, 10) }, btn)
+	make("UIStroke", { Color = PALETTE.Accent, Thickness = 2 }, btn)
+	settingsHeaderBtn = btn
+	table.insert(connections, btn.Activated:Connect(function()
+		local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+		local toggleSettings = ps and ps:FindFirstChild("ToggleSettings")
+		if toggleSettings and toggleSettings:IsA("BindableEvent") then
+			toggleSettings:Fire()
+		elseif settingsGui and settingsGui:IsA("ScreenGui") then
+			settingsGui.Enabled = false
+		end
+		panel.Visible = true
+		refreshUI()
+	end))
+end
+mountSettingsHeaderBtn()
+table.insert(connections, PlayerGui.ChildAdded:Connect(function(child)
+	if child.Name == "Settings" then
+		task.delay(0.2, mountSettingsHeaderBtn)
+	end
+end))
+
 -- =========================================================
 -- LIFECYCLE / CONNECTIONS / KILL HOOK
 -- =========================================================
@@ -1291,6 +1356,10 @@ local function stopAll()
 	local _, hum, hrp = getCharParts()
 	if hum and hrp then
 		hum:MoveTo(hrp.Position)
+	end
+	if settingsHeaderBtn and settingsHeaderBtn.Parent then
+		settingsHeaderBtn:Destroy()
+		settingsHeaderBtn = nil
 	end
 	if gui and gui.Parent then
 		gui:Destroy()
@@ -1351,7 +1420,7 @@ end))
 table.insert(connections, walkBagBtn.Activated:Connect(function()
 	task.spawn(function()
 		local bag, base = AutoTrain.findMyPunchBag()
-		if bag and base and AutoTrain.walkToBag(base) then
+		if bag and base and AutoTrain.walkToBag(base) and TrainStart then
 			pcall(function()
 				TrainStart:FireServer(bag)
 			end)

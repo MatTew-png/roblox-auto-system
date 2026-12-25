@@ -28,7 +28,7 @@ local AutoRankUp = require(script.modules.AutoRankUp)
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v2.0",
+	title = "Auto Hub v2.1",
 	toggleKey = Enum.KeyCode.F6,
 })
 

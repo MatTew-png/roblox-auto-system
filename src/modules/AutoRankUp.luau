@@ -68,14 +68,16 @@ function AutoRankUp.new(overrides: { [string]: any }?)
 		end
 	end
 
-	local shared = ReplicatedStorage:WaitForChild("Shared")
-	local remotes = ReplicatedStorage:WaitForChild("Remotes")
-	local rebirthConfig = require(shared:WaitForChild("RebirthConfig") :: ModuleScript) :: any
+	local shared = ReplicatedStorage:WaitForChild("Shared", 5)
+	local remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
+	local okRebirth, rebirthConfig = pcall(function()
+		return shared and require(shared:WaitForChild("RebirthConfig", 5) :: ModuleScript)
+	end)
 
 	local self = setmetatable({
 		config = cfg :: Config,
-		rebirthConfig = rebirthConfig,
-		rebirthAction = remotes:WaitForChild("RebirthAction") :: RemoteFunction,
+		rebirthConfig = if okRebirth and type(rebirthConfig) == "table" then rebirthConfig else nil,
+		rebirthAction = (remotes and remotes:WaitForChild("RebirthAction", 5)) :: RemoteFunction?,
 		lastAttemptAt = 0,
 		busy = false,
 		statusText = "ปิดอยู่",
@@ -107,11 +109,12 @@ function AutoRankUp:getPower(): number
 end
 
 function AutoRankUp:getRankInfo(): (number, number?, number, number, string)
-	local rank = if self.rebirthConfig.Of then self.rebirthConfig.Of(LocalPlayer) else (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
-	local nextReq = if self.rebirthConfig.Next then self.rebirthConfig.Next(rank) else nil
-	local mult = if self.rebirthConfig.Multiplier then self.rebirthConfig.Multiplier(rank) else 1
-	local nextMult = if self.rebirthConfig.Multiplier then self.rebirthConfig.Multiplier(rank + 1) else mult
-	local rankName = if self.rebirthConfig.RankName then tostring(self.rebirthConfig.RankName(rank)) else ("Rank " .. tostring(rank))
+	local rc = self.rebirthConfig
+	local rank = if rc and rc.Of then rc.Of(LocalPlayer) else (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
+	local nextReq = if rc and rc.Next then rc.Next(rank) else nil
+	local mult = if rc and rc.Multiplier then rc.Multiplier(rank) else 1
+	local nextMult = if rc and rc.Multiplier then rc.Multiplier(rank + 1) else mult
+	local rankName = if rc and rc.RankName then tostring(rc.RankName(rank)) else ("Rank " .. tostring(rank))
 	return rank, nextReq, mult, nextMult, rankName
 end
 
@@ -138,16 +141,22 @@ function AutoRankUp:tryRankUp(force: boolean?): boolean
 		return false
 	end
 
+	if not self.rebirthAction then
+		self:setStatus("ไม่พบ RebirthAction Remote")
+		return false
+	end
+
 	self.busy = true
 	self.lastAttemptAt = now
 	self:setStatus("กำลังเลื่อน Rank...")
 	local ok, res = pcall(function()
-		return self.rebirthAction:InvokeServer("Rebirth")
+		return (self.rebirthAction :: RemoteFunction):InvokeServer("Rebirth")
 	end)
 	self.busy = false
 
 	if ok and type(res) == "table" and res.Ok then
-		local newRank = if self.rebirthConfig.Of then self.rebirthConfig.Of(LocalPlayer) else (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
+		local rc = self.rebirthConfig
+		local newRank = if rc and rc.Of then rc.Of(LocalPlayer) else (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
 		self:setStatus(string.format("Rank Up สำเร็จ → Rank %d!", newRank))
 		return true
 	end
