@@ -1,8 +1,9 @@
 --[[
-	Roblox Auto System v3.1 — Executor-Safe Full-Loop Client Entrypoint (Destroy Planets for Powers)
-	- Instant UI mount (< 50ms, zero blocking WaitForChild on startup)
-	- Pure Lua/Luau dialect (zero `type` declarations, zero `::` casts, zero `getfenv()`)
-	- Synchronous kill-old-instance hot-reload cleanup + visible startup notification
+	Roblox Auto System v3.2 — Executor-Safe Full-Loop Client Entrypoint (Destroy Planets for Powers)
+	- Real planet positioning + live-rock Raycast + exact WeaponClient/FistClient/ActionClient skill firing
+	- Never switches your equipped weapon (you choose your own weapon/skills!)
+	- Built-in AutoSkip (TravelCutscene, ObtainCutscene, RollScreen, Popups, FastMode, TraitSkip)
+	- Instant UI mount (< 50ms) + synchronous hot-reload teardown
 ]]
 
 local CLEANUP_KEY = "__ROBLOX_AUTO_SYSTEM_STOP__"
@@ -22,7 +23,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v3.1] Starting Destroy Planets Auto Hub...")
+print("[AutoHub v3.2] Starting Destroy Planets Auto Hub...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -34,6 +35,7 @@ local AutoEconomy = require(script.modules.AutoEconomy)
 local AutoEvents = require(script.modules.AutoEvents)
 local AutoRoll = require(script.modules.AutoRoll)
 local AutoRankUp = require(script.modules.AutoRankUp)
+local AutoSkip = require(script.modules.AutoSkip)
 
 local orch = Orchestrator.new()
 
@@ -43,6 +45,7 @@ local autoEconomy = AutoEconomy.new(orch)
 local autoEvents = AutoEvents.new(orch, autoCombat)
 local autoRoll = AutoRoll.new(orch)
 local autoRankUp = AutoRankUp.new(orch)
+local autoSkip = AutoSkip.new(orch)
 local dashboard = Dashboard.new(orch, autoEconomy)
 
 orch:registerModule("train", autoTrain)
@@ -51,6 +54,7 @@ orch:registerModule("economy", autoEconomy)
 orch:registerModule("events", autoEvents)
 orch:registerModule("roll", autoRoll)
 orch:registerModule("rank", autoRankUp)
+orch:registerModule("skip", autoSkip)
 
 local saved = Utils.loadConfig()
 if saved then
@@ -61,7 +65,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.1",
+	title = "Auto Hub v3.2",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -119,6 +123,14 @@ hub:addTab({
 	mount = function(page, palette, onChanged) return autoRankUp:mountTab(page, palette, onChanged) end,
 })
 
+hub:addTab({
+	id = "skip",
+	label = "⏭️ Skip",
+	isActive = function() return autoSkip:isEnabled() end,
+	mount = function(page, palette, onChanged) return autoSkip:mountTab(page, palette, onChanged) end,
+})
+
+autoSkip:start()
 autoTrain:start()
 autoCombat:start()
 autoEconomy:start()
@@ -127,16 +139,17 @@ autoRoll:start()
 autoRankUp:start()
 hub:refresh()
 
-print("[AutoHub v3.1] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
+print("[AutoHub v3.2] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "⚡ Auto Hub v3.1",
-		Text = "โหลดสำเร็จ! กด F6 หรือปุ่มมุมขวาบนเพื่อเปิด/ปิด",
+		Title = "⚡ Auto Hub v3.2",
+		Text = "โหลดสำเร็จ! บินตีดาว+กดสกิลตรงระบบ+AutoSkip พร้อมใช้",
 		Duration = 4,
 	})
 end)
 
 local function stopAll()
+	pcall(function() autoSkip:destroy() end)
 	pcall(function() autoEvents:destroy() end)
 	pcall(function() autoCombat:destroy() end)
 	pcall(function() autoTrain:destroy() end)

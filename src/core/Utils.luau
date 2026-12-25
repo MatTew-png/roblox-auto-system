@@ -1,8 +1,8 @@
 --[[
-	Core Utilities v3.1 — Executor-Safe & Zero-Blocking Helpers (Destroy Planets for Powers)
-	- Zero type annotations / zero `::` casts / zero `getfenv()` (100% compatible with all Roblox executors)
-	- Non-blocking FindFirstChild remote lookups (never stalls UI startup)
-	- Safe pcall wrappers for VirtualInputManager, VirtualUser, writefile, readfile, fireproximityprompt
+	Core Utilities v3.2 — Executor-Safe, Zero-Blocking Helpers (Destroy Planets for Powers)
+	- Pure Lua 5.1 / Luau compatible (zero type annotations, zero `::` casts, zero `getfenv()`)
+	- Non-blocking FindFirstChild remote & Shared config lookups
+	- Flight, hover-at-planet, return-to-ship, and GUI Skip button click helpers
 ]]
 
 local HttpService = game:GetService("HttpService")
@@ -43,7 +43,6 @@ function Utils.make(className, props, parent)
 	return obj
 end
 
--- Non-blocking cached Shared ModuleScript loader
 function Utils.getShared(name)
 	if Utils._sharedCache[name] ~= nil then
 		return Utils._sharedCache[name]
@@ -68,7 +67,6 @@ function Utils.getShared(name)
 	return nil
 end
 
--- Instant non-blocking Remote lookup (never freezes startup)
 function Utils.getRemote(name)
 	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 	if not remotes then
@@ -169,6 +167,157 @@ function Utils.getMyShip()
 		end
 	end
 	return nil
+end
+
+function Utils.isAboardShip()
+	local _, _, hrp = Utils.getCharParts()
+	if not hrp then
+		return false
+	end
+	local shipZone = Utils.getShared("ShipZone")
+	if shipZone and shipZone.Aboard then
+		local ok, res = pcall(shipZone.Aboard, hrp.Position)
+		if ok then
+			return res ~= nil
+		end
+	end
+	local myShip = Utils.getMyShip()
+	if myShip then
+		local okP, pivot = pcall(function()
+			return myShip:GetPivot()
+		end)
+		if okP and typeof(pivot) == "CFrame" then
+			return (hrp.Position - pivot.Position).Magnitude < 110
+		end
+	end
+	return false
+end
+
+function Utils.setFlight(enabled)
+	local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+	local cmd = ps and ps:FindFirstChild("FlightCommand")
+	if cmd and cmd:IsA("BindableEvent") then
+		local char = LocalPlayer.Character
+		local isFlying = char and char:GetAttribute("Flying") == true
+		if enabled and not isFlying then
+			pcall(function()
+				cmd:Fire("Start")
+			end)
+		elseif not enabled and isFlying then
+			pcall(function()
+				cmd:Fire("Stop")
+			end)
+		end
+	end
+end
+
+function Utils.hoverAtTarget(hoverPos, lookAtPos)
+	local char, _, hrp = Utils.getCharParts()
+	if not char or not hrp then
+		return false
+	end
+	Utils.setFlight(true)
+	local cf = CFrame.lookAt(hoverPos, lookAtPos)
+	hrp.CFrame = cf
+	pcall(function()
+		hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+		hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+	end)
+	return true
+end
+
+function Utils.returnToMyShip()
+	local _, hum, hrp = Utils.getCharParts()
+	if not hum or not hrp then
+		return false
+	end
+	local myShip = Utils.getMyShip()
+	if not myShip then
+		return false
+	end
+	local spawnCF = nil
+	local shipZone = Utils.getShared("ShipZone")
+	if shipZone and shipZone.Spawn then
+		local ok, cf = pcall(shipZone.Spawn, myShip)
+		if ok and typeof(cf) == "CFrame" then
+			spawnCF = cf
+		end
+	end
+	if not spawnCF then
+		local sp = myShip:FindFirstChild("ShipSpawn", true)
+		if sp and sp:IsA("BasePart") then
+			spawnCF = sp.CFrame
+		else
+			local okP, piv = pcall(function()
+				return myShip:GetPivot()
+			end)
+			if okP and typeof(piv) == "CFrame" then
+				spawnCF = piv * CFrame.new(0, 12, 0)
+			end
+		end
+	end
+	if spawnCF then
+		Utils.setFlight(false)
+		hrp.CFrame = spawnCF + Vector3.new(0, 3, 0)
+		pcall(function()
+			hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+			hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		end)
+		return true
+	end
+	return false
+end
+
+function Utils.clickGuiButton(btn)
+	if not btn or not btn:IsA("GuiButton") then
+		return false
+	end
+	-- Method 1: firesignal (instant, zero mouse interference)
+	local okSig = pcall(function()
+		if type(firesignal) == "function" then
+			firesignal(btn.Activated)
+			firesignal(btn.MouseButton1Click)
+		else
+			error("no firesignal")
+		end
+	end)
+	if okSig then
+		return true
+	end
+	-- Method 2: getconnections
+	local okConn = pcall(function()
+		if type(getconnections) == "function" then
+			local fired = false
+			for _, conn in ipairs(getconnections(btn.Activated)) do
+				if conn.Fire then
+					conn:Fire()
+					fired = true
+				elseif conn.Function then
+					task.spawn(conn.Function)
+					fired = true
+				end
+			end
+			if not fired then
+				error("no activated conns")
+			end
+		else
+			error("no getconnections")
+		end
+	end)
+	if okConn then
+		return true
+	end
+	-- Method 3: VirtualInputManager click at button center
+	if VirtualInputManager and btn.Visible then
+		local okClick = pcall(function()
+			local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+			task.wait(0.03)
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1)
+		end)
+		return okClick
+	end
+	return false
 end
 
 function Utils.walkToPosition(targetPos, arriveDist, shouldContinue)

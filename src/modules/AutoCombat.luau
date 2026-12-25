@@ -1,9 +1,15 @@
 --[[
-	AutoCombat Module v3.1 — Executor-Safe & Non-Blocking (Destroy Planets for Powers)
-	- Attacks active target planet using verified remotes:
-	  Remotes.Punch, Remotes.WeaponUse, Remotes.FistSkill ("Haki"/"Storm"),
-	  Remotes.DashPunch ("Charge"/"Boost"/"Hit"), Remotes.CannonFire, Remotes.TurretFire
-	- Auto ShipTravel ("Push" next un-obliterated planet, "Farm" highest unlocked, or "Stay")
+	AutoCombat Module v3.2 — Forensic Rewrite (Real Planet Positioning + Live-Rock Raycast + Exact Skill Dispatch)
+	- NEVER changes your equipped weapon/Fist (you choose your own weapon!)
+	- Flies & hovers directly outside the planet's live carved rock surface (outside ShipZone, well inside Punch & Weapon reach)
+	- Multi-angle workspace:Raycast against {workspace.Planets, workspace.Terrain} so hits always connect as the planet shrinks to its Core
+	- Exact WeaponClient / FistClient / ActionClient dispatch:
+	  * Resolves WeaponConfig.ById[weapon] & Sukuna Forms[SukunaForm]
+	  * Fires Remotes.Punch ONLY when Fist or style.Punches == true
+	  * Dispatches Pattern.Kind == "Form" / "Haki" / "Clone" as self-cast (planetId="", hrp.Position)
+	  * Dispatches Pattern.Channel (e.g. WorldFlame) with Aim + "Release"
+	  * Dispatches targeted skills with exact RightVector + alternating Tilt
+	  * Dispatches FistSkill ("Haki", "Storm", "Charge" -> "Strike") checking WeaponLevel_Fist
 ]]
 
 local Players = game:GetService("Players")
@@ -20,13 +26,21 @@ local DEFAULT_CONFIG = {
 	AUTO_TRAVEL = true,
 	TRAVEL_MODE = "Push",
 	AUTO_SKILLS = true,
-	AUTO_FIST_HAKI = true,
 	AUTO_DASH_PUNCH = true,
 	AUTO_ARTILLERY = true,
-	AUTO_EQUIP_BEST = false,
 	SMART_CYCLE = true,
-	COMBAT_BURST_SEC = 18,
+	COMBAT_BURST_SEC = 22,
 	TRAIN_BURST_SEC = 14,
+}
+
+local RAY_OFFSETS = {
+	Vector3.new(0, 0, 0),
+	Vector3.new(0, 0.35, 0),
+	Vector3.new(0, -0.35, 0),
+	Vector3.new(0.35, 0, 0),
+	Vector3.new(-0.35, 0, 0),
+	Vector3.new(0, 0, 0.35),
+	Vector3.new(0, 0, -0.35),
 }
 
 function AutoCombat.new(orchestrator, overrides)
@@ -40,14 +54,20 @@ function AutoCombat.new(orchestrator, overrides)
 		end
 	end
 
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Include
+
 	return setmetatable({
 		orch = orchestrator,
 		config = cfg,
+		rayParams = rayParams,
 		lastPunchAt = 0,
 		lastDashAt = 0,
 		lastTravelAt = 0,
-		lastEquipCheck = 0,
 		lastArtilleryAt = 0,
+		tiltSign = 1,
+		fistStrikeBusyUntil = 0,
+		channelBusyUntil = 0,
 		skillCooldowns = {},
 		cycleStart = os.clock(),
 		inCombatWindow = true,
@@ -141,155 +161,307 @@ function AutoCombat:findLoadedPlanet(preferId)
 	return bestP, bestId, bestC, bestR
 end
 
-function AutoCombat:computeHitPoint(center, radius)
+-- Real Raycast against live carvable planet voxels (follows planet surface inward to Core!)
+function AutoCombat:raycastPlanetRock(center, radius, includeDrones)
+	local planets = workspace:FindFirstChild("Planets")
+	local filter = { workspace.Terrain }
+	if planets then
+		table.insert(filter, planets)
+	end
+	if includeDrones then
+		local raidFx = workspace:FindFirstChild("RaidFx")
+		local drones = raidFx and raidFx:FindFirstChild("Drones")
+		if drones then
+			table.insert(filter, drones)
+		end
+	end
+	self.rayParams.FilterDescendantsInstances = filter
+
 	local _, _, hrp = Utils.getCharParts()
-	if not hrp then
-		return center + Vector3.new(0, radius, 0)
+	local approachDir = Vector3.new(0, 0.35, 1).Unit
+	if hrp then
+		local delta = hrp.Position - center
+		if delta.Magnitude > 4 then
+			approachDir = delta.Unit
+		end
 	end
-	local dir = hrp.Position - center
-	if dir.Magnitude < 1 then
-		return center + Vector3.new(0, radius, 0)
+
+	local castOrigin = center + approachDir * (radius + 60)
+	local castLen = radius * 2.2 + 120
+
+	-- Try direct center ray first, then 6 slight angles in case center was carved hollow
+	for _, off in ipairs(RAY_OFFSETS) do
+		local target = center + off * (radius * 0.55)
+		local dir = (target - castOrigin)
+		if dir.Magnitude > 0.1 then
+			local result = workspace:Raycast(castOrigin, dir.Unit * castLen, self.rayParams)
+			if result and result.Position then
+				if (result.Position - center).Magnitude <= radius + 40 then
+					return result.Position, approachDir
+				end
+			end
+		end
 	end
-	return center + dir.Unit * math.max(4, radius - 2)
+
+	-- Fallback: surface point on planet facing us (or center if near Core)
+	local fallbackHit = center + approachDir * math.max(4, radius * 0.45)
+	return fallbackHit, approachDir
 end
 
-function AutoCombat:tryEquipBestWeapon()
-	local weaponAction = Utils.getRemote("WeaponAction")
-	local weaponConfig = Utils.getShared("WeaponConfig")
-	local weaponMenu = Utils.getShared("WeaponMenu")
-	if not self.config.AUTO_EQUIP_BEST or not weaponAction or not weaponConfig or not weaponMenu then
-		return
+-- Hover directly outside the live rock surface (well inside Punch + Weapon range, outside ShipZone)
+function AutoCombat:positionAtRock(center, radius, hitPos, approachDir)
+	local hoverDist = math.clamp(radius * 0.22, 18, 36)
+	local outDir = (hitPos - center)
+	if outDir.Magnitude < 1 then
+		outDir = approachDir
+	else
+		outDir = outDir.Unit
 	end
-	local now = os.clock()
-	if (now - self.lastEquipCheck) < 6.0 then
-		return
-	end
-	self.lastEquipCheck = now
+	local hoverPos = hitPos + outDir * hoverDist
+	Utils.hoverAtTarget(hoverPos, hitPos)
+	return hoverPos
+end
 
-	local styles = weaponConfig.Styles
-	local rarityById = weaponConfig.RarityById
-	if type(styles) ~= "table" or type(rarityById) ~= "table" then
-		return
+function AutoCombat:getActiveWeaponStyle()
+	local curWeapon = LocalPlayer:GetAttribute("Weapon")
+	if type(curWeapon) ~= "string" then
+		return nil, nil
 	end
-
-	local bestId = nil
-	local bestScore = -1
-	for _, st in ipairs(styles) do
-		local lv = 0
-		if weaponMenu.LevelOf then
-			local okL, val = pcall(weaponMenu.LevelOf, LocalPlayer, st.Id)
-			if okL and type(val) == "number" then
-				lv = val
-			end
-		else
-			lv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. tostring(st.Id))) or 0
-		end
-		if type(lv) == "number" and lv >= 1 then
-			local rInfo = rarityById[st.Rarity]
-			local rOrder = (rInfo and type(rInfo.Order) == "number") and rInfo.Order or 0
-			local score = rOrder * 100 + lv
-			if score > bestScore then
-				bestScore = score
-				bestId = st.Id
-			end
+	local wc = Utils.getShared("WeaponConfig")
+	if not wc or type(wc.ById) ~= "table" then
+		return curWeapon, nil
+	end
+	local def = wc.ById[curWeapon]
+	if not def then
+		return curWeapon, nil
+	end
+	-- Exact WeaponClient Sukuna Forms resolution
+	if def.Forms then
+		local formIdx = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
+		local formDef = def.Forms[formIdx]
+		if formDef then
+			return curWeapon, formDef
 		end
 	end
-
-	if bestId and LocalPlayer:GetAttribute("Weapon") ~= bestId then
-		pcall(function()
-			weaponAction:InvokeServer("Equip", bestId)
-		end)
-	end
+	return curWeapon, def
 end
 
 function AutoCombat:fireCombatSuite(planetId, hitPos)
 	local now = os.clock()
 	local serverNow = workspace:GetServerTimeNow()
-	local _, _, hrp = Utils.getCharParts()
-	local rightVec = hrp and hrp.CFrame.RightVector or Vector3.new(1, 0, 0)
-	local curWeapon = LocalPlayer:GetAttribute("Weapon")
+	local char, _, hrp = Utils.getCharParts()
+	if not char or not hrp then
+		return
+	end
 
-	-- 1. Legal Punch Cadence
-	local trainConfig = Utils.getShared("TrainConfig")
+	local cam = workspace.CurrentCamera
+	local baseRight = cam and cam.CFrame.RightVector or hrp.CFrame.RightVector
+	local baseUp = cam and cam.CFrame.UpVector or hrp.CFrame.UpVector
+
 	local upgradeConfig = Utils.getShared("UpgradeConfig")
-	local baseCd = (trainConfig and trainConfig.PunchCooldown) or 0.35
+	local cdMult = 1
 	local atkMult = 1
 	if upgradeConfig and upgradeConfig.Get then
-		local okM, val = pcall(upgradeConfig.Get, LocalPlayer, "Attack")
-		if okM and type(val) == "number" then
-			atkMult = val
+		local okC, valC = pcall(upgradeConfig.Get, LocalPlayer, "Cooldown")
+		if okC and type(valC) == "number" then
+			cdMult = valC
 		end
-	end
-	local punchGap = math.max(0.14, baseCd * atkMult)
-	local punchRemote = Utils.getRemote("Punch")
-	if punchRemote and (now - self.lastPunchAt) >= punchGap then
-		self.lastPunchAt = now
-		pcall(function()
-			punchRemote:FireServer(planetId, hitPos)
-		end)
+		local okA, valA = pcall(upgradeConfig.Get, LocalPlayer, "Attack")
+		if okA and type(valA) == "number" then
+			atkMult = valA
+		end
 	end
 
-	-- 2. Fist Skills (Haki x2.5 buff + Storm) when using Fist
-	local fistSkill = Utils.getRemote("FistSkill")
-	if self.config.AUTO_FIST_HAKI and fistSkill and curWeapon == nil then
-		local hakiUntil = tonumber(LocalPlayer:GetAttribute("HakiUntil")) or 0
-		if hakiUntil <= serverNow + 1 and (now - (self.skillCooldowns["Haki"] or 0)) >= 8 then
-			self.skillCooldowns["Haki"] = now
+	local weaponId, styleDef = self:getActiveWeaponStyle()
+
+	-- 1. Legal Punch Cadence (ONLY when Fist or styleDef.Punches == true, exact ActionClient rule!)
+	local shouldPunch = (weaponId == nil) or (styleDef ~= nil and styleDef.Punches == true)
+	if shouldPunch then
+		local trainConfig = Utils.getShared("TrainConfig")
+		local baseCd = (trainConfig and trainConfig.PunchCooldown) or 0.35
+		local punchGap = math.max(0.14, baseCd * atkMult)
+		local punchRemote = Utils.getRemote("Punch")
+		local fistBusy = tonumber(char:GetAttribute("FistBusy")) or 0
+		if punchRemote and now >= fistBusy and (now - self.lastPunchAt) >= punchGap then
+			self.lastPunchAt = now
 			pcall(function()
-				fistSkill:FireServer("Haki")
-			end)
-		end
-		if (now - (self.skillCooldowns["Storm"] or 0)) >= 12 then
-			self.skillCooldowns["Storm"] = now
-			pcall(function()
-				fistSkill:FireServer("Storm", planetId, hitPos)
+				punchRemote:FireServer(planetId, hitPos)
 			end)
 		end
 	end
 
-	-- 3. Equipped Weapon Abilities (WeaponUse)
-	local weaponUse = Utils.getRemote("WeaponUse")
-	local weaponConfig = Utils.getShared("WeaponConfig")
-	local weaponMenu = Utils.getShared("WeaponMenu")
-	if self.config.AUTO_SKILLS and weaponUse and type(curWeapon) == "string" and weaponConfig and type(weaponConfig.Styles) == "table" then
-		for _, st in ipairs(weaponConfig.Styles) do
-			if st.Id == curWeapon and type(st.Abilities) == "table" then
-				local skillsOwned = #st.Abilities
-				if weaponMenu and weaponMenu.SkillsOwned then
-					local okS, val = pcall(weaponMenu.SkillsOwned, LocalPlayer, curWeapon)
-					if okS and type(val) == "number" then
-						skillsOwned = val
+	-- 2. Fist Skills (when user has Fist equipped: Weapon == nil)
+	if self.config.AUTO_SKILLS and weaponId == nil then
+		local fistSkill = Utils.getRemote("FistSkill")
+		local fsc = Utils.getShared("FistSkillConfig")
+		if fistSkill then
+			local fistLv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_Fist")) or 1
+			local lvById = (fsc and fsc.LevelById) or { Haki = 2, Storm = 3, Strike = 4 }
+			local byId = (fsc and fsc.ById) or {}
+			local fistBusy = tonumber(char:GetAttribute("FistBusy")) or 0
+
+			if now >= fistBusy and now >= self.fistStrikeBusyUntil then
+				-- Haki (x2.5 buff)
+				local hakiReq = tonumber(lvById.Haki) or 2
+				local hakiUntil = tonumber(LocalPlayer:GetAttribute("HakiUntil")) or 0
+				local hakiCd = ((byId.Haki and byId.Haki.Cooldown) or 35) * cdMult
+				if fistLv >= hakiReq and hakiUntil <= serverNow + 1 and (now - (self.skillCooldowns["Fist_Haki"] or 0)) >= hakiCd then
+					self.skillCooldowns["Fist_Haki"] = now
+					pcall(function()
+						fistSkill:FireServer("Haki")
+					end)
+				else
+					-- Storm
+					local stormReq = tonumber(lvById.Storm) or 3
+					local stormCd = ((byId.Storm and byId.Storm.Cooldown) or 14) * cdMult
+					if fistLv >= stormReq and (now - (self.skillCooldowns["Fist_Storm"] or 0)) >= stormCd then
+						self.skillCooldowns["Fist_Storm"] = now
+						pcall(function()
+							fistSkill:FireServer("Storm", planetId, hitPos)
+						end)
+					else
+						-- Strike (Charge -> Strike)
+						local strikeReq = tonumber(lvById.Strike) or 4
+						local strikeCd = ((byId.Strike and byId.Strike.Cooldown) or 10) * cdMult
+						local chargeTime = (byId.Strike and byId.Strike.Charge) or 0.65
+						if fistLv >= strikeReq and (now - (self.skillCooldowns["Fist_Strike"] or 0)) >= strikeCd then
+							self.skillCooldowns["Fist_Strike"] = now
+							self.fistStrikeBusyUntil = now + chargeTime + 0.4
+							pcall(function()
+								fistSkill:FireServer("Charge")
+							end)
+							task.delay(chargeTime, function()
+								if self.running then
+									local fs = Utils.getRemote("FistSkill")
+									if fs then
+										pcall(function()
+											fs:FireServer("Strike", planetId, hitPos)
+										end)
+									end
+								end
+							end)
+						end
 					end
 				end
-				for idx, ab in ipairs(st.Abilities) do
-					if idx <= skillsOwned and type(ab.Id) == "string" then
-						if ab.Form == nil or LocalPlayer:GetAttribute("SukunaForm") == ab.Form then
-							local readyAt = 0
-							if type(ab.ReadyAttribute) == "string" then
-								readyAt = tonumber(LocalPlayer:GetAttribute(ab.ReadyAttribute)) or 0
-							end
-							local cd = math.max(0.8, tonumber(ab.Cooldown) or 4)
-							local localReady = (now - (self.skillCooldowns[ab.Id] or 0)) >= cd
-							if serverNow >= readyAt and localReady then
-								self.skillCooldowns[ab.Id] = now
+			end
+		end
+	end
+
+	-- 3. Equipped Weapon Skills (exact WeaponClient contract — works for ALL weapons including Sukuna!)
+	if self.config.AUTO_SKILLS and weaponId ~= nil and styleDef and type(styleDef.Abilities) == "table" and now >= self.channelBusyUntil then
+		local weaponUse = Utils.getRemote("WeaponUse")
+		local weaponAim = Utils.getRemote("WeaponAim")
+		local weaponMenu = Utils.getShared("WeaponMenu")
+		local weaponConfig = Utils.getShared("WeaponConfig")
+
+		if weaponUse then
+			local skillsOwned = #styleDef.Abilities
+			if weaponMenu and weaponMenu.SkillsOwned then
+				local okS, valS = pcall(weaponMenu.SkillsOwned, LocalPlayer, weaponId)
+				if okS and type(valS) == "number" then
+					skillsOwned = math.max(1, valS)
+				end
+			end
+
+			-- Cast higher-index (stronger cooldown) skills first, then fall back to Slot 1 M1 attack!
+			local maxIdx = math.min(skillsOwned, #styleDef.Abilities)
+			for idx = maxIdx, 1, -1 do
+				local ab = styleDef.Abilities[idx]
+				if type(ab) == "table" and type(ab.Id) == "string" then
+					local formOk = (ab.Form == nil) or (LocalPlayer:GetAttribute("SukunaForm") == ab.Form)
+					if formOk then
+						local cdKey = ab.CooldownKey or ab.Id
+						local readyAt = 0
+						if type(ab.ReadyAttribute) == "string" then
+							readyAt = tonumber(LocalPlayer:GetAttribute(ab.ReadyAttribute)) or 0
+						end
+						local baseSkillCd = tonumber(ab.Cooldown) or 1.0
+						if ab.SmallCooldown and LocalPlayer:GetAttribute("TitanForm") ~= true then
+							baseSkillCd = tonumber(ab.SmallCooldown) or baseSkillCd
+						end
+						local effCd = math.max(0.25, baseSkillCd * cdMult)
+						local localReady = (now - (self.skillCooldowns[cdKey] or 0)) >= effCd
+
+						if serverNow >= readyAt and localReady then
+							local pat = type(ab.Pattern) == "table" and ab.Pattern or {}
+							local kind = pat.Kind
+
+							-- Self-cast patterns: Form / Haki / Clone
+							if kind == "Form" then
+								-- Avoid re-toggling TitanForm off if already transformed
+								if not (weaponId == "Titan" and LocalPlayer:GetAttribute("TitanForm") == true) then
+									self.skillCooldowns[cdKey] = now
+									pcall(function()
+										weaponUse:FireServer(ab.Id, "", hrp.Position, Vector3.new(1, 0, 0))
+									end)
+									break
+								end
+							elseif kind == "Haki" then
+								self.skillCooldowns[cdKey] = now
+								pcall(function()
+									weaponUse:FireServer(ab.Id, "", hrp.Position, Vector3.new(1, 0, 0))
+								end)
+								break
+							elseif kind == "Clone" then
+								local curClones = tonumber(LocalPlayer:GetAttribute("WukongClones")) or 0
+								local maxClones = (weaponConfig and weaponConfig.Wukong and weaponConfig.Wukong.Clone and weaponConfig.Wukong.Clone.Max) or 3
+								if curClones < maxClones then
+									self.skillCooldowns[cdKey] = now
+									pcall(function()
+										weaponUse:FireServer(ab.Id, "", hrp.Position, Vector3.new(1, 0, 0))
+									end)
+									break
+								end
+							else
+								-- Targeted ability (Cut, Web, Dice, Beam, Volley, Ray, Channel, etc.)
+								local rightVec = baseRight
+								if ab.Tilt then
+									self.tiltSign = -self.tiltSign
+									rightVec = (baseRight * self.tiltSign + baseUp * 0.55).Unit
+								end
+								self.skillCooldowns[cdKey] = now
 								pcall(function()
 									weaponUse:FireServer(ab.Id, planetId, hitPos, rightVec)
 								end)
+
+								-- Channel skill (e.g. WorldFlame): aim briefly then release cleanly
+								if pat.Channel then
+									local dur = math.clamp((tonumber(pat.Start) or 0.3) + (tonumber(pat.Duration) or 2.0), 0.8, 3.5)
+									self.channelBusyUntil = now + dur
+									local abId = ab.Id
+									task.spawn(function()
+										local tEnd = os.clock() + dur
+										while self.running and os.clock() < tEnd do
+											if weaponAim then
+												pcall(function()
+													weaponAim:FireServer(planetId, hitPos)
+												end)
+											end
+											task.wait(0.25)
+										end
+										local wu = Utils.getRemote("WeaponUse")
+										if wu then
+											pcall(function()
+												wu:FireServer(abId, "Release")
+											end)
+										end
+									end)
+								end
 								break
 							end
 						end
 					end
 				end
-				break
 			end
 		end
 	end
 
-	-- 4. Dash Punch burst
+	-- 4. Dash Punch burst (when hovering at planet)
 	local dashPunch = Utils.getRemote("DashPunch")
 	if self.config.AUTO_DASH_PUNCH and dashPunch and (now - self.lastDashAt) >= 7.5 then
 		self.lastDashAt = now
-		local dir = hrp and (hitPos - hrp.Position).Unit or Vector3.new(0, 0, -1)
+		local dir = (hitPos - hrp.Position)
+		local unitDir = dir.Magnitude > 0.1 and dir.Unit or Vector3.new(0, 0, -1)
 		pcall(function()
 			dashPunch:FireServer("Charge")
 			task.delay(0.18, function()
@@ -298,7 +470,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 					if dp then
 						pcall(function()
 							dp:FireServer("Boost")
-							dp:FireServer("Hit", planetId, hitPos, dir)
+							dp:FireServer("Hit", planetId, hitPos, unitDir)
 						end)
 					end
 				end
@@ -307,7 +479,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 	end
 
 	-- 5. Ship Orbital Cannon (Lv 3+) & Twin Turrets (Lv 5)
-	if self.config.AUTO_ARTILLERY and (now - self.lastArtilleryAt) >= 4.0 then
+	if self.config.AUTO_ARTILLERY and (now - self.lastArtilleryAt) >= 5.0 then
 		self.lastArtilleryAt = now
 		local ship = Utils.getMyShip()
 		local shipLv = self.orch:getShipLevel()
@@ -376,9 +548,11 @@ function AutoCombat:stepLoop()
 		return
 	end
 
+	-- Make sure we are NOT stuck on TrainingBar before attacking
+	self.orch:stopTrainingSafely()
 	self.orch:equipStoneFor("Combat")
-	self:tryEquipBestWeapon()
 
+	-- Travel to target planet if Auto Travel is enabled
 	local desired = self:getDesiredPlanet()
 	local curPid = self.orch:getCurrentPlanetId()
 	local shipTravel = Utils.getRemote("ShipTravel")
@@ -390,7 +564,7 @@ function AutoCombat:stepLoop()
 			pcall(function()
 				shipTravel:InvokeServer(desired.Id)
 			end)
-			task.wait(1.2)
+			task.wait(1.0)
 			return
 		end
 	end
@@ -399,18 +573,21 @@ function AutoCombat:stepLoop()
 	local planetObj, pid, center, radius = self:findLoadedPlanet(preferId)
 	if not planetObj or not pid or not center or not radius then
 		self:setStatus("รอดาวโหลด / เกิดใหม่...")
-		task.wait(0.5)
+		task.wait(0.45)
 		return
 	end
 
-	local hitPos = self:computeHitPoint(center, radius)
+	-- Raycast live rock surface + hover right in front of the rock so server accepts 100% of hits & skills!
+	local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
+	self:positionAtRock(center, radius, hitPos, approachDir)
 	self:fireCombatSuite(pid, hitPos)
 
 	local hp = tonumber(planetObj:GetAttribute("Health")) or 0
 	local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
 	local pct = math.clamp((hp / math.max(1, hpMax)) * 100, 0, 100)
-	self:setStatus(string.format("กำลังตีดาว %s (HP %.0f%%)", pid, pct))
-	task.wait(0.22)
+	local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
+	self:setStatus(string.format("ตีดาว %s (HP %.0f%%) · ใช้ %s", pid, pct, wName))
+	task.wait(0.16)
 end
 
 function AutoCombat:setEnabled(nextState)
@@ -421,7 +598,7 @@ function AutoCombat:setEnabled(nextState)
 	else
 		self.cycleStart = os.clock()
 		self.inCombatWindow = true
-		self:setStatus("กำลังเล็งเป้าหมายดาว...")
+		self:setStatus("กำลังบินไปประชิดดาว...")
 	end
 	if self.onChangeCallback then
 		self.onChangeCallback()
@@ -450,7 +627,7 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		Position = UDim2.fromOffset(10, 6),
 		Size = UDim2.new(1, -20, 0, 16),
 		Font = Enum.Font.GothamBold,
-		Text = "Target: - · Mode: Push",
+		Text = "Target: - · Weapon: Fist (เลือกเอง)",
 		TextSize = 11,
 		TextColor3 = palette.Gold,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -499,8 +676,8 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r3)
 	local artBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r3)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, artBtn)
-	local equipBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r3)
-	make("UICorner", { CornerRadius = UDim.new(0, 6) }, equipBtn)
+	local returnBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยานตอนนี้", TextSize = 11, TextColor3 = palette.TextMain }, r3)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, returnBtn)
 
 	local cycleBtn = make("TextButton", {
 		LayoutOrder = 6,
@@ -512,6 +689,17 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		TextColor3 = palette.TextMain,
 	}, page)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, cycleBtn)
+
+	make("TextLabel", {
+		LayoutOrder = 7,
+		Size = UDim2.new(1, 0, 0, 34),
+		BackgroundTransparency = 1,
+		TextWrapped = true,
+		Font = Enum.Font.Gotham,
+		Text = "บินประชิดผิวดาวจริง + ยิง Raycast ตามแกนดาว + กดสกิลอาวุธที่คุณสวมอยู่ให้ครบทุกช่อง (ไม่สลับอาวุธของคุณ)",
+		TextSize = 10,
+		TextColor3 = palette.TextSub,
+	}, page)
 
 	table.insert(self.connections, toggleBtn.Activated:Connect(function()
 		self:setEnabled(not self.config.ENABLED)
@@ -528,7 +716,6 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 	end))
 	table.insert(self.connections, skillBtn.Activated:Connect(function()
 		self.config.AUTO_SKILLS = not self.config.AUTO_SKILLS
-		self.config.AUTO_FIST_HAKI = self.config.AUTO_SKILLS
 		onStateChanged()
 	end))
 	table.insert(self.connections, dashBtn.Activated:Connect(function()
@@ -539,9 +726,8 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		self.config.AUTO_ARTILLERY = not self.config.AUTO_ARTILLERY
 		onStateChanged()
 	end))
-	table.insert(self.connections, equipBtn.Activated:Connect(function()
-		self.config.AUTO_EQUIP_BEST = not self.config.AUTO_EQUIP_BEST
-		onStateChanged()
+	table.insert(self.connections, returnBtn.Activated:Connect(function()
+		Utils.returnToMyShip()
 	end))
 	table.insert(self.connections, cycleBtn.Activated:Connect(function()
 		self.config.SMART_CYCLE = not self.config.SMART_CYCLE
@@ -552,7 +738,7 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		local desired = self:getDesiredPlanet()
 		local dName = desired and tostring(desired.Name or desired.Id) or "-"
 		local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
-		targetLbl.Text = string.format("Target: %s · Weapon: %s · Mode: %s", dName, wName, self.config.TRAVEL_MODE)
+		targetLbl.Text = string.format("Target: %s · ใช้: %s (เลือกเอง) · %s", dName, wName, self.config.TRAVEL_MODE)
 		statusLbl.Text = self.statusText
 
 		if self.config.ENABLED then
@@ -570,7 +756,7 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		modeBtn.Text = "โหมดดาว: " .. self.config.TRAVEL_MODE
 
 		skillBtn.BackgroundColor3 = self.config.AUTO_SKILLS and palette.AccentDim or palette.BtnAlt
-		skillBtn.Text = self.config.AUTO_SKILLS and "สกิล + Haki: เปิด" or "สกิล + Haki: ปิด"
+		skillBtn.Text = self.config.AUTO_SKILLS and "กดสกิลอาวุธที่ใส่: เปิด" or "กดสกิลอาวุธ: ปิด"
 
 		dashBtn.BackgroundColor3 = self.config.AUTO_DASH_PUNCH and palette.AccentDim or palette.BtnAlt
 		dashBtn.Text = self.config.AUTO_DASH_PUNCH and "Dash Punch: เปิด" or "Dash Punch: ปิด"
@@ -578,11 +764,8 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		artBtn.BackgroundColor3 = self.config.AUTO_ARTILLERY and palette.AccentDim or palette.BtnAlt
 		artBtn.Text = self.config.AUTO_ARTILLERY and "ปืนใหญ่/Turret: เปิด" or "ปืนใหญ่/Turret: ปิด"
 
-		equipBtn.BackgroundColor3 = self.config.AUTO_EQUIP_BEST and palette.AccentDim or palette.BtnAlt
-		equipBtn.Text = self.config.AUTO_EQUIP_BEST and "ใส่อาวุธแรงสุด: เปิด" or "ใส่อาวุธแรงสุด: ปิด"
-
 		cycleBtn.BackgroundColor3 = self.config.SMART_CYCLE and palette.AccentDim or palette.BtnAlt
-		cycleBtn.Text = self.config.SMART_CYCLE and "สลับรอบ ตีดาว ↔ ซ้อมหมัด อัตโนมัติ: เปิด" or "ตีดาวอย่างเดียว (ไม่สลับซ้อม): เปิด"
+		cycleBtn.Text = self.config.SMART_CYCLE and "สลับรอบ ตีดาว ↔ ซ้อมหมัด อัตโนมัติ: เปิด" or "ตีดาวต่อเนื่อง (ไม่สลับซ้อม): เปิด"
 	end
 end
 

@@ -1,6 +1,8 @@
 --[[
-	Orchestrator v3.1 — Priority State Machine, Shared Game Telemetry, Dynamic Stone Swapper & Stage Presets
-	Non-blocking initialization; lazy config lookups; pure executor-safe Luau.
+	Orchestrator v3.2 — Priority State Machine, Clean Ship/Planet Transitions, Dynamic Stone Swap & Stage Presets
+	- Never switches the player's equipped weapon (user chooses weapon/skills themselves)
+	- Automatically returns character cleanly to ShipSpawn when switching from Planet/Raid back to Ship tasks (Train/Roll)
+	- Integrates AutoSkip across all Presets
 ]]
 
 local Players = game:GetService("Players")
@@ -20,6 +22,17 @@ Orchestrator.PRIORITY = {
 	ROLL = 60,
 	CANDY = 80,
 	RAID = 100,
+}
+
+local SHIP_OWNERS = {
+	Train = true,
+	RollCollect = true,
+}
+
+local SPACE_OWNERS = {
+	Combat = true,
+	Raid = true,
+	CandyCrash = true,
 }
 
 function Orchestrator.new()
@@ -68,8 +81,13 @@ function Orchestrator:claim(owner, priority)
 		return true
 	end
 	if self.activeOwner == nil or priority > self.activePriority then
-		if self.activeOwner == "Train" and owner ~= "Train" then
+		local prev = self.activeOwner
+		if prev == "Train" and owner ~= "Train" then
 			self:stopTrainingSafely()
+		end
+		-- Clean transition between Space (Combat/Raid/Candy) and Ship (Train/RollCollect)
+		if SHIP_OWNERS[owner] and (SPACE_OWNERS[prev] or not Utils.isAboardShip()) then
+			Utils.returnToMyShip()
 		end
 		self.activeOwner = owner
 		self.activePriority = priority
@@ -82,8 +100,12 @@ end
 
 function Orchestrator:release(owner)
 	if self.activeOwner == owner then
+		local wasSpace = SPACE_OWNERS[owner] == true
 		self.activeOwner = nil
 		self.activePriority = 0
+		if wasSpace and not Utils.isAboardShip() then
+			Utils.returnToMyShip()
+		end
 		self:notifyChanged()
 	end
 end
@@ -309,6 +331,15 @@ function Orchestrator:applyPreset(preset)
 	local mEvents = self.modules["events"]
 	local mRoll = self.modules["roll"]
 	local mRank = self.modules["rank"]
+	local mSkip = self.modules["skip"]
+
+	if mSkip then
+		mSkip.config.ENABLED = true
+		mSkip.config.SKIP_CUTSCENES = true
+		mSkip.config.SKIP_POPUPS = true
+		mSkip.config.FAST_MODE = true
+		mSkip:applyFastSettings()
+	end
 
 	if preset == "Early" then
 		self.dynamicStoneSwap = true
@@ -325,10 +356,8 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.AUTO_TRAVEL = true
 			mCombat.config.TRAVEL_MODE = "Push"
 			mCombat.config.AUTO_SKILLS = true
-			mCombat.config.AUTO_FIST_HAKI = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = false
-			mCombat.config.AUTO_EQUIP_BEST = true
 		end
 		if mEconomy then
 			mEconomy.config.ENABLED = true
@@ -362,10 +391,8 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.AUTO_TRAVEL = true
 			mCombat.config.TRAVEL_MODE = "Push"
 			mCombat.config.AUTO_SKILLS = true
-			mCombat.config.AUTO_FIST_HAKI = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = true
-			mCombat.config.AUTO_EQUIP_BEST = true
 		end
 		if mEconomy then
 			mEconomy.config.ENABLED = true
@@ -400,10 +427,8 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.AUTO_TRAVEL = true
 			mCombat.config.TRAVEL_MODE = "Farm"
 			mCombat.config.AUTO_SKILLS = true
-			mCombat.config.AUTO_FIST_HAKI = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = true
-			mCombat.config.AUTO_EQUIP_BEST = false
 		end
 		if mEconomy then
 			mEconomy.config.ENABLED = true
@@ -433,10 +458,13 @@ function Orchestrator:setAutopilot(enabled)
 	if enabled then
 		self:applyPreset(self.activePreset)
 	else
-		for _, mod in pairs(self.modules) do
-			if mod and type(mod.setEnabled) == "function" then
+		for name, mod in pairs(self.modules) do
+			if name ~= "skip" and mod and type(mod.setEnabled) == "function" then
 				mod:setEnabled(false)
 			end
+		end
+		if self.activeOwner and SPACE_OWNERS[self.activeOwner] then
+			Utils.returnToMyShip()
 		end
 		self.activeOwner = nil
 		self.activePriority = 0

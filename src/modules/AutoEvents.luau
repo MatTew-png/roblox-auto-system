@@ -75,10 +75,14 @@ function AutoEvents:findRaidTarget()
 			end
 		end
 		if bestPos then
+			local outDir = hrp and (hrp.Position - bestPos) or Vector3.new(0, 0.3, 1)
+			local unitOut = outDir.Magnitude > 1 and outDir.Unit or Vector3.new(0, 0.3, 1).Unit
+			Utils.hoverAtTarget(bestPos + unitOut * 22, bestPos)
 			return bestPos, true
 		end
 	end
 
+	-- Priority 2: Raid Planet surface (live rock raycast!)
 	local raidConfig = Utils.getShared("RaidConfig")
 	local planets = workspace:FindFirstChild("Planets")
 	local raidId = (raidConfig and raidConfig.PlanetId) or "Raid"
@@ -87,7 +91,9 @@ function AutoEvents:findRaidTarget()
 		local center = raidPlanet:GetAttribute("Center")
 		local radius = raidPlanet:GetAttribute("RadiusStuds")
 		if typeof(center) == "Vector3" and type(radius) == "number" then
-			return self.combat:computeHitPoint(center, radius), false
+			local hitPos, approachDir = self.combat:raycastPlanetRock(center, radius, true)
+			self.combat:positionAtRock(center, radius, hitPos, approachDir)
+			return hitPos, false
 		end
 	end
 
@@ -96,7 +102,9 @@ function AutoEvents:findRaidTarget()
 			return raidConfig.Center(), raidConfig.Radius()
 		end)
 		if ok and typeof(c) == "Vector3" and type(r) == "number" then
-			return self.combat:computeHitPoint(c, r), false
+			local hitPos, approachDir = self.combat:raycastPlanetRock(c, r, true)
+			self.combat:positionAtRock(c, r, hitPos, approachDir)
+			return hitPos, false
 		end
 	end
 
@@ -210,17 +218,19 @@ function AutoEvents:stepLoop()
 
 	if self.config.AUTO_CANDY and self.orch:isCandyActive() then
 		if self.orch:claim("CandyCrash", self.orch.PRIORITY.CANDY) then
+			self.orch:stopTrainingSafely()
 			self.orch:equipStoneFor("Combat")
 			local curPid = self.orch:getCurrentPlanetId()
 			local planetObj, pid, center, radius = self.combat:findLoadedPlanet(curPid)
 			if planetObj and pid and center and radius then
-				local hitPos = self.combat:computeHitPoint(center, radius)
+				local hitPos, approachDir = self.combat:raycastPlanetRock(center, radius, false)
+				self.combat:positionAtRock(center, radius, hitPos, approachDir)
 				self.combat:fireCombatSuite(pid, hitPos)
 				self:setStatus("🍬 Candy Crash: ฟาร์มดาวด่วน (" .. pid .. ")")
 			else
 				self:setStatus("🍬 Candy Crash: รอดาวเกิดใหม่...")
 			end
-			task.wait(0.22)
+			task.wait(0.16)
 			return
 		end
 	else
