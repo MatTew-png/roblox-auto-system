@@ -180,7 +180,7 @@ function AutoHub.new(opts)
 		Name = "EventTicker",
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
-		Text = "Raid --:-- · Candy --:--",
+		Text = "Raid --:-- · Snow --:--",
 		TextSize = 11,
 		TextColor3 = theme.gold,
 		ZIndex = 17,
@@ -451,12 +451,12 @@ function AutoHub.new(opts)
 				end)
 				if okT and okC then
 					local rTxt = raidOn and ("RAID " .. Utils.fmtTime(raidSec)) or ("Raid " .. Utils.fmtTime(raidSec))
-					local cTxt = candyOn and ("CANDY " .. Utils.fmtTime(candySec)) or ("Candy " .. Utils.fmtTime(candySec))
+					local cTxt = candyOn and ("SNOW " .. Utils.fmtTime(candySec)) or ("Snow " .. Utils.fmtTime(candySec))
 					self.tickerLbl.Text = rTxt .. " · " .. cTxt
 					if raidOn then
 						self.tickerLbl.TextColor3 = self.palette.OffBright
 					elseif candyOn then
-						self.tickerLbl.TextColor3 = self.palette.Pink
+						self.tickerLbl.TextColor3 = Color3.fromRGB(125, 226, 255)
 					else
 						self.tickerLbl.TextColor3 = self.palette.Gold
 					end

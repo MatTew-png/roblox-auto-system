@@ -20,6 +20,7 @@ local DEFAULT_CONFIG = {
 	AUTO_RAID = false,
 	AUTO_RAID_CHEST = true,
 	AUTO_CANDY = false,
+	SNOW_FAST_MODE = true, -- Snow Blast: easy planets #1..#10 + M1 ONLY (no slow skills!)
 }
 
 function AutoEvents.new(orchestrator, combatModule, overrides)
@@ -218,18 +219,25 @@ function AutoEvents:stepLoop()
 		end
 	end
 
-	-- 2. Priority 80: Active Candy Crash (:15, 2m) — Step-Down Rotation Ring (highest-2..highest-7)!
+	-- 2. Priority 80: Active Snow Blast (:15, 2m) — Fast Easy Planets #1..#10 + M1 ONLY (30 Snowflakes flat per planet!)
 	if self.config.AUTO_CANDY and self.orch:isCandyActive() then
 		if self.orch:claim("CandyCrash", self.orch.PRIORITY.CANDY) then
 			if not self.candyReturnPlanet then
 				self.candyReturnPlanet = self.orch:getCurrentPlanetId()
 				self.combat.ringCursor = 1
+				self.combat.easyRingCursor = 1
 			end
 			self.orch:stopTrainingSafely()
 			self.orch:equipStoneFor("Combat")
-			self.combat:runStepDownRingTick("🍬 Candy", false)
-			self:setStatus(self.combat.statusText)
-			task.wait(0.16)
+			if self.config.SNOW_FAST_MODE ~= false then
+				self.combat:runFastEasyRingTick("❄️ Snow Blast")
+				self:setStatus(self.combat.statusText)
+				task.wait(0.08)
+			else
+				self.combat:runStepDownRingTick("❄️ Snow Blast", false)
+				self:setStatus(self.combat.statusText)
+				task.wait(0.16)
+			end
 			return
 		end
 	else
@@ -249,7 +257,7 @@ function AutoEvents:stepLoop()
 	local rOn, rSec = self.orch:getRaidCountdown()
 	local cOn, cSec = self.orch:getCandyCountdown()
 	self:setStatus(string.format(
-		"รออีเวนต์ · Raid %s · Candy %s",
+		"รออีเวนต์ · Raid %s · Snow Blast %s",
 		rOn and "NOW" or Utils.fmtTime(rSec),
 		cOn and "NOW" or Utils.fmtTime(cSec)
 	))
@@ -291,7 +299,7 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 		Position = UDim2.fromOffset(10, 5),
 		Size = UDim2.new(1, -20, 0, 16),
 		Font = Enum.Font.GothamBold,
-		Text = "Raid (:00): --:-- · Candy (:15): --:--",
+		Text = "Raid (:00): --:-- · Snow Blast (:15): --:--",
 		TextSize = 11,
 		TextColor3 = palette.Gold,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -356,13 +364,24 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 	}, page)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, chestBtn)
 
-	make("TextLabel", {
+	local snowFastBtn = make("TextButton", {
 		LayoutOrder = 5,
+		Size = UDim2.new(1, 0, 0, 28),
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextColor3 = palette.TextMain,
+	}, page)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, snowFastBtn)
+
+	make("TextLabel", {
+		LayoutOrder = 6,
 		Size = UDim2.new(1, 0, 0, 38),
 		BackgroundTransparency = 1,
 		TextWrapped = true,
 		Font = Enum.Font.Gotham,
-		Text = "Candy (:15) วนฟาร์มถอยลง 2 ขั้น 6 ดาวติดกัน (เช่น อยู่ดาว 10 → วน 8→7→6→5→4→3→8 รอเกิดใหม่ 10s พอดี) แล้ววาร์ปกลับดาวเดิม",
+		Text = "Snow Blast (:15) แจก 30 Snowflakes คงที่ต่อดาว! โหมดไวจะวนดาวง่าย #1→#10 และกด M1 ล้วน (ไม่รออนิเมชันสกิล)",
 		TextSize = 10,
 		TextColor3 = palette.TextSub,
 	}, page)
@@ -385,12 +404,16 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 		self.config.AUTO_RAID_CHEST = not self.config.AUTO_RAID_CHEST
 		onStateChanged()
 	end))
+	table.insert(self.connections, snowFastBtn.Activated:Connect(function()
+		self.config.SNOW_FAST_MODE = not (self.config.SNOW_FAST_MODE ~= false)
+		onStateChanged()
+	end))
 
 	return function()
 		local rOn, rSec = self.orch:getRaidCountdown()
 		local cOn, cSec = self.orch:getCandyCountdown()
 		clockLbl.Text = string.format(
-			"Raid (:00): %s · Candy (:15): %s",
+			"Raid (:00): %s · Snow Blast (:15): %s",
 			rOn and ("ACTIVE " .. Utils.fmtTime(rSec)) or Utils.fmtTime(rSec),
 			cOn and ("ACTIVE " .. Utils.fmtTime(cSec)) or Utils.fmtTime(cSec)
 		)
@@ -408,10 +431,14 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 		end
 
 		candyBtn.BackgroundColor3 = self.config.AUTO_CANDY and palette.On or palette.Off
-		candyBtn.Text = self.config.AUTO_CANDY and "● Auto Candy (:15 · ลูปถอย 2 ขั้น): เปิดใช้งาน" or "○ Auto Candy (:15 · ลูปถอย 2 ขั้น): ปิดอยู่"
+		candyBtn.Text = self.config.AUTO_CANDY and "● Auto Snow Blast (:15): เปิดใช้งาน" or "○ Auto Snow Blast (:15): ปิดอยู่"
 
 		chestBtn.BackgroundColor3 = self.config.AUTO_RAID_CHEST and palette.AccentDim or palette.BtnAlt
 		chestBtn.Text = self.config.AUTO_RAID_CHEST and "เปิด Raid Chest อัตโนมัติ (+Lucky Stone): เปิด" or "เปิด Raid Chest อัตโนมัติ: ปิด"
+
+		local fastOn = (self.config.SNOW_FAST_MODE ~= false)
+		snowFastBtn.BackgroundColor3 = fastOn and palette.AccentDim or palette.BtnAlt
+		snowFastBtn.Text = fastOn and "❄️ โหมดไว (ดาวง่าย #1-10 · M1 ล้วนไม่ใช้สกิล): เปิด" or "❄️ โหมดเดิม (ลูปถอย 2 ขั้น + ใช้สกิล)"
 	end
 end
 

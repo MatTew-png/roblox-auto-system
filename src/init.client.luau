@@ -33,7 +33,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v5.0] Starting Destroy Planets Auto Hub (Game v2 Update Ready)...")
+print("[AutoHub v5.1] Starting Destroy Planets Auto Hub (Snow Blast Fast M1-Only)...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -75,7 +75,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v5.0",
+	title = "Auto Hub v5.1",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,
@@ -153,8 +153,8 @@ hub:refresh()
 print("[AutoHub v4.6] Ready! Press F6 or click top-right '⚡ Auto Hub v4' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "🧱 Auto Hub v5.0 (v2 Update)",
-		Text = "รองรับ Genesis + KrampusBeast + G13-14 + Tree ใหม่ 15 โหนด + DashPunch v2!",
+		Title = "❄️ Auto Hub v5.1 (Snow Blast)",
+		Text = "เปลี่ยนเป็น Snow Blast: วนดาวง่าย #1-10 + M1 ล้วนไม่ใช้สกิล (เก็บ 30/ดวงไวสุด!)",
 		Duration = 4,
 	})
 end)

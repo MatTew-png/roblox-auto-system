@@ -68,6 +68,7 @@ function AutoCombat.new(orchestrator, overrides)
 		lastSukunaForm = 0,
 		skillCooldowns = {},
 		ringCursor = 1,
+		easyRingCursor = 1,
 		lastSkillCast = "-",
 		lastSkillLogged = "",
 		statusText = "ปิดอยู่",
@@ -164,6 +165,89 @@ function AutoCombat:runStepDownRingTick(labelPrefix, allowArtillery)
 	local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
 	local pct = math.clamp((hp / math.max(1, hpMax)) * 100, 0, 100)
 	self:setStatus(string.format("%s: %s (HP %.0f%% · วงวน %d/%d)", labelPrefix, tostring(chosen.Name or pid), pct, self.ringCursor, #ring))
+end
+
+-- Fast Easy-Planet Rotation Ring for Snow Blast (:15):
+-- Game pays FLAT 30 Snowflakes per planet destroyed (SugarRushConfig.Pay.Destroy = 30)!
+-- Cycles Planets #1..#10 (Mercury..Wyrmforge) using M1 ONLY (zero slow skill animations / DashPunch!).
+function AutoCombat:runFastEasyRingTick(labelPrefix)
+	local pc = Utils.getShared("PlanetConfig")
+	if not pc or type(pc.Planets) ~= "table" or #pc.Planets == 0 then
+		self:setStatus(labelPrefix .. ": ไม่พบรายการดาว")
+		task.wait(0.35)
+		return
+	end
+
+	-- Collect up to the first 10 unlocked easy planets (enough that #1 regrows in 10s while clearing #2..#10!)
+	local ring = {}
+	local maxCount = math.min(10, #pc.Planets)
+	for idx = 1, maxCount do
+		local def = pc.Planets[idx]
+		local okU, unlocked = true, true
+		if pc.Unlocked then
+			okU, unlocked = pcall(pc.Unlocked, LocalPlayer, def)
+		end
+		if okU and unlocked == true then
+			table.insert(ring, def)
+		end
+	end
+	if #ring == 0 then
+		ring[1] = pc.Planets[1]
+	end
+
+	if self.easyRingCursor > #ring then
+		self.easyRingCursor = 1
+	end
+
+	local chosen = ring[self.easyRingCursor]
+	for _ = 1, #ring do
+		local cand = ring[self.easyRingCursor]
+		local alive = self:isPlanetAlive(cand.Id)
+		if alive ~= false then
+			chosen = cand
+			break
+		end
+		self.easyRingCursor = (self.easyRingCursor % #ring) + 1
+	end
+
+	local curPid = self.orch:getCurrentPlanetId()
+	local shipTravel = Utils.getRemote("ShipTravel")
+	if curPid ~= chosen.Id and shipTravel then
+		if (os.clock() - self.lastTravelAt) >= 0.85 then
+			self.lastTravelAt = os.clock()
+			self:setStatus(string.format("%s: วาร์ปไป %s (ดาวง่าย %d/%d)...", labelPrefix, tostring(chosen.Name or chosen.Id), self.easyRingCursor, #ring))
+			pcall(function()
+				shipTravel:InvokeServer(chosen.Id)
+			end)
+			task.wait(0.45)
+			return
+		end
+	end
+
+	local planetObj, pid, center, radius = self:findLoadedPlanet(chosen.Id)
+	if not planetObj or not pid or not center or not radius then
+		if self:isPlanetAlive(chosen.Id) == false and #ring > 1 then
+			self.easyRingCursor = (self.easyRingCursor % #ring) + 1
+			task.wait(0.08)
+			return
+		end
+		self:setStatus(string.format("%s: รอดาว %s โหลด...", labelPrefix, tostring(chosen.Name or chosen.Id)))
+		task.wait(0.25)
+		return
+	end
+
+	local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
+	self:positionAtRock(center, radius, hitPos, approachDir)
+	-- basicOnly = true: M1 ONLY (no slow skill animations, no DashPunch charge, no Artillery!)
+	self:fireCombatSuite(pid, hitPos, false, true)
+
+	local hp = tonumber(planetObj:GetAttribute("Health")) or 0
+	local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
+	local pct = math.clamp((hp / math.max(1, hpMax)) * 100, 0, 100)
+	if planetObj:GetAttribute("Obliterated") == true or hp <= 0 then
+		self.easyRingCursor = (self.easyRingCursor % #ring) + 1
+	end
+	self:setStatus(string.format("%s: %s (HP %.0f%% · M1 ล้วน %d/%d)", labelPrefix, tostring(chosen.Name or pid), pct, self.easyRingCursor, #ring))
 end
 
 function AutoCombat:getDesiredPlanet()
@@ -348,7 +432,7 @@ function AutoCombat:recordSkillCast(weaponName, skillId, playerLv, reqLv)
 	end
 end
 
-function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
+function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery, basicOnly)
 	local now = os.clock()
 	local serverNow = workspace:GetServerTimeNow()
 	local char, _, hrp = Utils.getCharParts()
@@ -390,6 +474,33 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 				punchRemote:FireServer(planetId, hitPos)
 			end)
 		end
+	end
+
+	-- FAST M1-ONLY MODE (used during Snow Blast event: 0 slow skill animations, max planets/min!)
+	if basicOnly == true then
+		if shouldPunch then
+			return
+		end
+		local weaponUse = Utils.getRemote("WeaponUse")
+		if weaponUse and weaponId ~= nil and styleDef and type(styleDef.Abilities) == "table" then
+			local m1 = styleDef.Abilities[1]
+			if type(m1) == "table" and type(m1.Id) == "string" then
+				local sBusy = (weaponId == "Sukuna") and (tonumber(LocalPlayer:GetAttribute("SukunaBusy")) or 0) or 0
+				if serverNow >= sBusy then
+					local cdKey = m1.CooldownKey or m1.Id
+					local baseCd = tonumber(m1.Cooldown) or 0.40
+					local effCd = math.max(0.18, baseCd * atkMult)
+					if (now - (self.skillCooldowns[cdKey] or 0)) >= effCd then
+						self.skillCooldowns[cdKey] = now
+						self:recordSkillCast(weaponId, m1.Id, 1, 1)
+						pcall(function()
+							weaponUse:FireServer(m1.Id, planetId, hitPos, baseRight)
+						end)
+					end
+				end
+			end
+		end
+		return
 	end
 
 	-- 2. Fist Skills (exact FistSkillConfig: Strike=Lv2 Charge=1s, Storm=Lv3, Haki=Lv4)
