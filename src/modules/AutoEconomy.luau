@@ -310,7 +310,7 @@ function AutoEconomy:redeemAllCodes()
 			end
 		end
 	else
-		codes = { "MINIUPDATE", "TRAITS", "TYFOR15KCCU", "SORRYFORDELAY" }
+		codes = { "MERRYCHRISTMAS", "MIHUPD", "MINIUPDATE", "TRAITS", "TYFOR15KCCU", "SORRYFORDELAY" }
 	end
 
 	local redeemed = 0

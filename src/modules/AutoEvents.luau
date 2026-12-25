@@ -9,6 +9,7 @@
 ]]
 
 local CollectionService = game:GetService("CollectionService")
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -24,6 +25,7 @@ local DEFAULT_CONFIG = {
 	AUTO_RAID_CHEST = true,
 	AUTO_CANDY = false,
 	SNOW_FAST_MODE = true, -- Snow Blast: easy planets #1..#10 + M1 ONLY (no slow skills!)
+	AUTO_TREE = false,     -- Christmas Tree Event (:22 / :52, 5m) -> up to +1,000 Snowflakes!
 	AUTO_INFINITE = false,
 	AUTO_INFINITE_REQUEUE = true,
 	AUTO_INFINITE_DODGE = true,
@@ -69,6 +71,12 @@ function AutoEvents.new(orchestrator, combatModule, overrides)
 		infHazardLabel = "SAFE",
 		infLastTotalRerolls = 0,
 		infStatusText = "ปิดอยู่",
+		treeLights = {},
+		treeFxConn = nil,
+		lastTreeJoinAt = 0,
+		lastTreeHitAt = 0,
+		lastTreeTakeAt = 0,
+		treeStatusText = "ปิดอยู่",
 		raidReturnPlanet = nil,
 		candyReturnPlanet = nil,
 		statusText = "ปิดอยู่",
@@ -550,11 +558,217 @@ function AutoEvents:tryOpenRaidChest()
 	return true
 end
 
+function AutoEvents:ensureTreeFxListener()
+	if self.treeFxConn then
+		return
+	end
+	local treeFolder = ReplicatedStorage:FindFirstChild("TreeTest")
+	local fx = treeFolder and treeFolder:FindFirstChild("Fx")
+	if not fx or not fx:IsA("RemoteEvent") then
+		return
+	end
+	self.treeFxConn = fx.OnClientEvent:Connect(function(evName, payload)
+		if evName == "Lights" and type(payload) == "table" then
+			if payload.Clear then
+				table.clear(self.treeLights)
+			end
+			if type(payload.Remove) == "table" then
+				for _, rid in ipairs(payload.Remove) do
+					self.treeLights[rid] = nil
+				end
+			end
+			if type(payload.Add) == "table" then
+				for _, item in ipairs(payload.Add) do
+					if type(item) == "table" and item.Id ~= nil and typeof(item.At) == "Vector3" then
+						self.treeLights[item.Id] = {
+							Id = item.Id,
+							At = item.At,
+							Gold = (item.Gold == true),
+							Asked = 0,
+						}
+					end
+				end
+			end
+		elseif evName == "End" then
+			table.clear(self.treeLights)
+		end
+	end)
+end
+
+function AutoEvents:stepTreeEvent()
+	self:ensureTreeFxListener()
+	local treeFolder = ReplicatedStorage:FindFirstChild("TreeTest")
+	local st = treeFolder and treeFolder:FindFirstChild("State")
+	local action = treeFolder and treeFolder:FindFirstChild("Action")
+	if not st or not action or not action:IsA("RemoteEvent") then
+		return false
+	end
+
+	local phase = st:GetAttribute("Phase")
+	local inTree = (LocalPlayer:GetAttribute("TreeIn") == true)
+	local now = os.clock()
+	local serverNow = workspace:GetServerTimeNow()
+
+	-- Join the event automatically once it opens
+	if not inTree then
+		if (now - self.lastTreeJoinAt) >= 2.0 then
+			self.lastTreeJoinAt = now
+			self.orch:stopTrainingSafely()
+			pcall(function()
+				action:FireServer("Join")
+			end)
+			self.treeStatusText = "กำลังวาร์ปเข้า Tree Event..."
+			self:setStatus("🎄 " .. self.treeStatusText)
+		end
+		task.wait(0.35)
+		return true
+	end
+
+	if phase ~= "Play" then
+		self.treeStatusText = "อยู่ในสนาม · รอเริ่ม (" .. tostring(phase or "Intro") .. ")..."
+		self:setStatus("🎄 " .. self.treeStatusText)
+		task.wait(0.25)
+		return true
+	end
+
+	local okCfg, tc = pcall(function()
+		local mod = treeFolder:FindFirstChild("TreeConfig")
+		return mod and require(mod) or nil
+	end)
+	if not okCfg then
+		tc = nil
+	end
+	local center = (tc and typeof(tc.Center) == "Vector3") and tc.Center or Vector3.new(0, 400, 200000)
+	local treeHeight = (tc and tc.Tree and tc.Tree.Height) or 1200
+	local treeRadius = (tc and tc.Tree and tc.Tree.Radius) or 380
+	local tiers = (tc and tc.Tree and tc.Tree.Tiers) or 5
+	local takeRadius = (tc and tc.Light and tc.Light.Radius) or 46
+
+	local tier = tonumber(st:GetAttribute("Tier")) or 1
+	local hung = tonumber(st:GetAttribute("Hung")) or 0
+	local need = tonumber(st:GetAttribute("Need")) or 14
+	local carry = tonumber(LocalPlayer:GetAttribute("TreeCarry")) or 0
+
+	-- 1. If Krampus is active & hittable -> prioritize knocking him off!
+	local krRaw = st:GetAttribute("Krampus")
+	local krData = nil
+	if type(krRaw) == "string" and krRaw ~= "" then
+		local okJ, dec = pcall(function()
+			return HttpService:JSONDecode(krRaw)
+		end)
+		if okJ and type(dec) == "table" then
+			krData = dec
+		end
+	elseif type(krRaw) == "table" then
+		krData = krRaw
+	end
+
+	if krData and krData.Kind and krData.Kind ~= "Top" and krData.Kind ~= "Fall" and krData.Kind ~= "Stun" and krData.Kind ~= "Blast" and krData.Kind ~= "Leave" then
+		local krPos = nil
+		if tc and type(tc.KrampusAt) == "function" then
+			local okP, p = pcall(tc.KrampusAt, krData, serverNow)
+			if okP and typeof(p) == "Vector3" then
+				krPos = p
+			end
+		elseif typeof(krData.From) == "Vector3" then
+			krPos = krData.From
+		elseif type(krData.From) == "table" then
+			krPos = Vector3.new(krData.From[1] or 0, krData.From[2] or 0, krData.From[3] or 0)
+		end
+		if krPos then
+			local outVec = Vector3.new(krPos.X - center.X, 0, krPos.Z - center.Z)
+			local outDir = (outVec.Magnitude > 1) and outVec.Unit or Vector3.new(0, 0, 1)
+			Utils.hoverAtTarget(krPos + outDir * 68, krPos)
+			if (now - self.lastTreeHitAt) >= 0.38 then
+				self.lastTreeHitAt = now
+				pcall(function()
+					action:FireServer("Hit")
+				end)
+			end
+			local hits = tonumber(st:GetAttribute("Hits")) or 0
+			local hitsNeed = tonumber(st:GetAttribute("HitsNeed")) or 12
+			self.treeStatusText = string.format("T%d/%d · ตี Krampus (%d/%d)", tier, tiers, hits, hitsNeed)
+			self:setStatus("🎄 " .. self.treeStatusText)
+			task.wait(0.10)
+			return true
+		end
+	end
+
+	-- 2. If carrying lights (or >= 3 lights) -> fly straight to current Tier surface so server auto-hangs them!
+	if carry > 0 then
+		local tierH = treeHeight / tiers
+		local midY = (tier - 0.5) * tierH
+		local rAt = treeRadius * math.clamp(1 - midY / treeHeight, 0, 1)
+		local _, _, hrp = Utils.getCharParts()
+		local angle = 0
+		if hrp then
+			angle = math.atan2(hrp.Position.Z - center.Z, hrp.Position.X - center.X)
+		end
+		local hangPos = center + Vector3.new(math.cos(angle) * (rAt + 42), midY, math.sin(angle) * (rAt + 42))
+		local lookPos = center + Vector3.new(0, midY, 0)
+		Utils.hoverAtTarget(hangPos, lookPos)
+		self.treeStatusText = string.format("T%d/%d (%d/%d) · แขวนไฟ (%d)", tier, tiers, hung, need, carry)
+		self:setStatus("🎄 " .. self.treeStatusText)
+		task.wait(0.12)
+		return true
+	end
+
+	-- 3. Collect nearest loose light (Gold light prioritized!)
+	local _, _, hrp = Utils.getCharParts()
+	local myPos = hrp and hrp.Position or center
+	local bestLight = nil
+	local bestScore = math.huge
+	local takeIds = {}
+
+	for id, light in pairs(self.treeLights) do
+		if (now - (light.Asked or 0)) > 1.2 then
+			local d = (light.At - myPos).Magnitude
+			local score = light.Gold and (d * 0.45) or d
+			if score < bestScore then
+				bestScore = score
+				bestLight = light
+			end
+			if d <= (takeRadius + 16) and #takeIds < 12 then
+				light.Asked = now
+				table.insert(takeIds, id)
+			end
+		end
+	end
+
+	if #takeIds > 0 and (now - self.lastTreeTakeAt) >= 0.25 then
+		self.lastTreeTakeAt = now
+		pcall(function()
+			action:FireServer("Take", takeIds)
+		end)
+	end
+
+	if bestLight then
+		Utils.hoverAtTarget(bestLight.At, bestLight.At + Vector3.new(0, 0, 1))
+		local d = (bestLight.At - myPos).Magnitude
+		if d <= (takeRadius + 16) and #takeIds == 0 then
+			bestLight.Asked = now
+			pcall(function()
+				action:FireServer("Take", { bestLight.Id })
+			end)
+		end
+		self.treeStatusText = string.format("T%d/%d (%d/%d) · เก็บไฟ%s", tier, tiers, hung, need, bestLight.Gold and " ★ทอง" or "")
+		self:setStatus("🎄 " .. self.treeStatusText)
+		task.wait(0.12)
+		return true
+	end
+
+	self.treeStatusText = string.format("T%d/%d (%d/%d) · รอไฟตก...", tier, tiers, hung, need)
+	self:setStatus("🎄 " .. self.treeStatusText)
+	task.wait(0.20)
+	return true
+end
+
 function AutoEvents:stepLoop()
 	self:tryOpenRaidChest()
 
-	if not self.config.AUTO_RAID and not self.config.AUTO_CANDY and not self.config.AUTO_INFINITE then
+	if not self.config.AUTO_RAID and not self.config.AUTO_CANDY and not self.config.AUTO_TREE and not self.config.AUTO_INFINITE then
 		self.orch:release("Infinite")
+		self.orch:release("TreeEvent")
 		self.orch:release("Raid")
 		self.orch:release("CandyCrash")
 		task.wait(0.5)
@@ -568,6 +782,26 @@ function AutoEvents:stepLoop()
 	elseif self.orch.activeOwner == "Infinite" then
 		self.orch:release("Infinite")
 		self.infHazardLabel = "IDLE"
+	end
+
+	-- 0.5. Priority 95: Active Christmas Tree Event (:22 / :52, 5m) -> up to +1,000 Snowflakes!
+	if self.config.AUTO_TREE and self.orch:isTreeActive() then
+		if self.orch:claim("TreeEvent", self.orch.PRIORITY.TREE) then
+			self:stepTreeEvent()
+			return
+		end
+	elseif self.orch.activeOwner == "TreeEvent" then
+		if LocalPlayer:GetAttribute("TreeIn") == true then
+			local tf = ReplicatedStorage:FindFirstChild("TreeTest")
+			local act = tf and tf:FindFirstChild("Action")
+			if act then
+				pcall(function()
+					act:FireServer("Toggle")
+				end)
+			end
+		end
+		table.clear(self.treeLights)
+		self.orch:release("TreeEvent")
 	end
 
 	-- 1. Priority 100: Active Raid Boss (:00)
@@ -662,10 +896,12 @@ function AutoEvents:stepLoop()
 
 	local rOn, rSec = self.orch:getRaidCountdown()
 	local cOn, cSec = self.orch:getCandyCountdown()
+	local tOn, tSec = self.orch:getTreeCountdown()
 	self:setStatus(string.format(
-		"รออีเวนต์ · Raid %s · Snow Blast %s",
+		"รออีเวนต์ · Raid %s · Snow %s · Tree %s",
 		rOn and "NOW" or Utils.fmtTime(rSec),
-		cOn and "NOW" or Utils.fmtTime(cSec)
+		cOn and "NOW" or Utils.fmtTime(cSec),
+		tOn and "NOW" or Utils.fmtTime(tSec)
 	))
 	task.wait(0.6)
 end
@@ -673,13 +909,16 @@ end
 function AutoEvents:setEnabled(nextState)
 	self.config.AUTO_RAID = nextState
 	self.config.AUTO_CANDY = nextState
+	self.config.AUTO_TREE = nextState
 	if not nextState then
 		self.config.AUTO_INFINITE = false
 		self.infFirstStartPending = false
 		self.orch:release("Infinite")
+		self.orch:release("TreeEvent")
 		self.orch:release("Raid")
 		self.orch:release("CandyCrash")
 		self.infStatusText = "ปิดอยู่"
+		self.treeStatusText = "ปิดอยู่"
 		self:setStatus("ปิดอยู่")
 	end
 	if self.onChangeCallback then
@@ -688,7 +927,7 @@ function AutoEvents:setEnabled(nextState)
 end
 
 function AutoEvents:isEnabled()
-	return self.config.AUTO_RAID or self.config.AUTO_CANDY or self.config.AUTO_INFINITE
+	return self.config.AUTO_RAID or self.config.AUTO_CANDY or self.config.AUTO_TREE or self.config.AUTO_INFINITE
 end
 
 function AutoEvents:mountTab(page, palette, onStateChanged)
@@ -886,6 +1125,29 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 	}, infSubRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, infLeaveBtn)
 
+	local treeBtn = make("TextButton", {
+		LayoutOrder = 10,
+		Size = UDim2.new(1, 0, 0, 34),
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = palette.TextMain,
+	}, page)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, treeBtn)
+	local treeStroke = make("UIStroke", { Color = palette.Stroke, Thickness = 1.2 }, treeBtn)
+
+	table.insert(self.connections, treeBtn.Activated:Connect(function()
+		self.config.AUTO_TREE = not self.config.AUTO_TREE
+		if not self.config.AUTO_TREE then
+			self.orch:release("TreeEvent")
+			self.treeStatusText = "ปิดอยู่"
+		else
+			self:ensureTreeFxListener()
+		end
+		onStateChanged()
+	end))
+
 	table.insert(self.connections, raidBtn.Activated:Connect(function()
 		self.config.AUTO_RAID = not self.config.AUTO_RAID
 		if not self.config.AUTO_RAID then
@@ -943,10 +1205,12 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 	return function()
 		local rOn, rSec = self.orch:getRaidCountdown()
 		local cOn, cSec = self.orch:getCandyCountdown()
+		local tOn, tSec = self.orch:getTreeCountdown()
 		clockLbl.Text = string.format(
-			"Raid (:00): %s · Snow Blast (:15): %s",
-			rOn and ("ACTIVE " .. Utils.fmtTime(rSec)) or Utils.fmtTime(rSec),
-			cOn and ("ACTIVE " .. Utils.fmtTime(cSec)) or Utils.fmtTime(cSec)
+			"Raid %s · Snow %s · Tree %s",
+			rOn and ("NOW " .. Utils.fmtTime(rSec)) or Utils.fmtTime(rSec),
+			cOn and ("NOW " .. Utils.fmtTime(cSec)) or Utils.fmtTime(cSec),
+			tOn and ("NOW " .. Utils.fmtTime(tSec)) or Utils.fmtTime(tSec)
 		)
 		gearLbl.Text = self:getGearSummary()
 		statusLbl.Text = self.statusText
@@ -996,6 +1260,16 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 		local dodgeOn = (self.config.AUTO_INFINITE_DODGE ~= false)
 		infDodgeBtn.BackgroundColor3 = dodgeOn and palette.AccentDim or palette.BtnAlt
 		infDodgeBtn.Text = dodgeOn and "🛡️ หลบ Gas/Pulse: เปิด" or "หลบ Gas/Pulse: ปิด"
+
+		if self.config.AUTO_TREE then
+			treeBtn.BackgroundColor3 = palette.On
+			treeStroke.Color = palette.OnBright
+			treeBtn.Text = string.format("● 🎄 Auto Tree (:22 · +1K Snow): เปิด (%s)", self.treeStatusText)
+		else
+			treeBtn.BackgroundColor3 = palette.Off
+			treeStroke.Color = palette.OffBright
+			treeBtn.Text = "○ 🎄 Auto Tree (:22 · 5m · +1K Snow): ปิดอยู่"
+		end
 	end
 end
 
@@ -1020,11 +1294,16 @@ end
 function AutoEvents:destroy()
 	self.running = false
 	self.orch:release("Infinite")
+	self.orch:release("TreeEvent")
 	self.orch:release("Raid")
 	self.orch:release("CandyCrash")
 	if self.infFxConn then
 		self.infFxConn:Disconnect()
 		self.infFxConn = nil
+	end
+	if self.treeFxConn then
+		self.treeFxConn:Disconnect()
+		self.treeFxConn = nil
 	end
 	for _, conn in ipairs(self.connections) do
 		conn:Disconnect()

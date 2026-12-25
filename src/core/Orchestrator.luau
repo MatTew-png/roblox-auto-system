@@ -20,6 +20,7 @@ Orchestrator.PRIORITY = {
 	COMBAT = 40,
 	ROLL = 60,
 	CANDY = 80,
+	TREE = 95,
 	RAID = 100,
 	INFINITE = 110,
 }
@@ -33,6 +34,7 @@ local SPACE_OWNERS = {
 	Combat = true,
 	Raid = true,
 	CandyCrash = true,
+	TreeEvent = true,
 	Infinite = true,
 }
 
@@ -629,6 +631,9 @@ function Orchestrator:getGoalSnapshot()
 	if self.activeOwner == "Infinite" then
 		activeLabel = "♾️ Infinite Mode (Solo) กำลังลุยเวฟ"
 		pct = 100
+	elseif self.activeOwner == "TreeEvent" then
+		activeLabel = "🎄 Tree Event (:22) เก็บไฟ + ตี Krampus (+1K Snow)"
+		pct = 100
 	elseif self.activeOwner == "Raid" then
 		activeLabel = "🔥 Raid Boss (:00) กำลังตีบอส"
 		pct = 100
@@ -753,6 +758,41 @@ function Orchestrator:getRaidCountdown()
 	return false, 1800 - (now % 1800)
 end
 
+function Orchestrator:getTreeCountdown()
+	local now = workspace:GetServerTimeNow()
+	local treeFolder = ReplicatedStorage:FindFirstChild("TreeTest")
+	local st = treeFolder and treeFolder:FindFirstChild("State")
+	local phase = st and st:GetAttribute("Phase")
+	if phase == "Intro" or phase == "Play" then
+		local endsAt = tonumber(st:GetAttribute("Ends"))
+		if endsAt and endsAt > now then
+			return true, endsAt - now
+		end
+		return true, 60
+	end
+	local every = 1800
+	local offset = 1320 -- :22 & :52
+	local length = 300  -- 5 minutes
+	local startAt = math.floor((now - offset) / every) * every + offset
+	if now >= startAt and now < (startAt + length) then
+		return true, (startAt + length) - now
+	end
+	if now >= (startAt + length) then
+		startAt = startAt + every
+	end
+	return false, math.max(0, startAt - now)
+end
+
+function Orchestrator:isTreeActive()
+	local treeFolder = ReplicatedStorage:FindFirstChild("TreeTest")
+	local st = treeFolder and treeFolder:FindFirstChild("State")
+	local phase = st and st:GetAttribute("Phase")
+	if phase == "Intro" or phase == "Play" then
+		return true
+	end
+	return false
+end
+
 function Orchestrator:isCandyActive()
 	local sc = Utils.getShared("SugarRushConfig")
 	if sc and sc.On then
@@ -872,6 +912,7 @@ function Orchestrator:applyPreset(preset)
 			mEvents.config.AUTO_RAID = true
 			mEvents.config.AUTO_RAID_CHEST = true
 			mEvents.config.AUTO_CANDY = true
+			mEvents.config.AUTO_TREE = true
 		end
 		if mRoll then
 			mRoll.config.ENABLED = true
@@ -910,6 +951,7 @@ function Orchestrator:applyPreset(preset)
 			mEvents.config.AUTO_RAID = true
 			mEvents.config.AUTO_RAID_CHEST = true
 			mEvents.config.AUTO_CANDY = true
+			mEvents.config.AUTO_TREE = true
 		end
 		if mRoll then
 			mRoll.config.ENABLED = true
@@ -949,6 +991,7 @@ function Orchestrator:applyPreset(preset)
 			mEvents.config.AUTO_RAID = true
 			mEvents.config.AUTO_RAID_CHEST = true
 			mEvents.config.AUTO_CANDY = true
+			mEvents.config.AUTO_TREE = true
 		end
 		if mRoll then
 			mRoll.config.ENABLED = true
