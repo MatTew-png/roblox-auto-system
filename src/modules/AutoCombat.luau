@@ -65,6 +65,7 @@ function AutoCombat.new(orchestrator, overrides)
 		tiltSign = 1,
 		fistStrikeBusyUntil = 0,
 		channelBusyUntil = 0,
+		lastSukunaForm = 0,
 		skillCooldowns = {},
 		ringCursor = 1,
 		lastSkillCast = "-",
@@ -448,7 +449,20 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 	end
 
 	-- 3. Equipped Weapon Skills (EXACT WeaponClient L2123 check: WeaponMenu.LevelOf >= WeaponConfig.AbilityById[ab.Id].Level!)
-	if self.config.AUTO_SKILLS and weaponId ~= nil and styleDef and type(styleDef.Abilities) == "table" and now >= self.channelBusyUntil then
+	local sukunaBusyActive = false
+	if weaponId == "Sukuna" then
+		local sBusy = tonumber(LocalPlayer:GetAttribute("SukunaBusy")) or 0
+		if serverNow < sBusy then
+			sukunaBusyActive = true
+		end
+		local curForm = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
+		if self.lastSukunaForm ~= curForm then
+			self.lastSukunaForm = curForm
+			self.skillCooldowns["SukunaSlot1"] = 0
+		end
+	end
+
+	if self.config.AUTO_SKILLS and weaponId ~= nil and styleDef and type(styleDef.Abilities) == "table" and now >= self.channelBusyUntil and not sukunaBusyActive then
 		local weaponUse = Utils.getRemote("WeaponUse")
 		local weaponAim = Utils.getRemote("WeaponAim")
 		local weaponMenu = Utils.getShared("WeaponMenu")
@@ -464,8 +478,55 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 				end
 			end
 
-			-- Cast strongest unlocked abilities first (reverse order: Slot 4 -> 3 -> 2 -> 1)!
-			for idx = #styleDef.Abilities, 1, -1 do
+			-- Build smart priority list:
+			-- For Sukuna when Grade < 6, prioritize unlanded skills (slots 1–3 of current form) to reach Grade S! and unlock MalevolentShrine!
+			local castOrder = {}
+			if styleId == "Sukuna" and (tonumber(LocalPlayer:GetAttribute("SukunaGrade")) or 0) < 6 then
+				local curForm = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
+				local skillsMask = tonumber(LocalPlayer:GetAttribute("SukunaSkills")) or 0
+				local unlanded = {}
+				local rest = {}
+				for idx = #styleDef.Abilities, 1, -1 do
+					local ab = styleDef.Abilities[idx]
+					local placed = false
+					if idx >= 1 and idx <= 3 and type(ab) == "table" and ab.Form == curForm then
+						local bitIdx = (curForm - 1) * 3 + (idx - 1)
+						local landed = false
+						if bit32 and bit32.btest and bit32.lshift then
+							landed = bit32.btest(skillsMask, bit32.lshift(1, bitIdx))
+						else
+							landed = (math.floor(skillsMask / (2 ^ bitIdx)) % 2) == 1
+						end
+						if not landed then
+							table.insert(unlanded, idx)
+							placed = true
+						end
+					end
+					if not placed then
+						table.insert(rest, idx)
+					end
+				end
+				-- Always try MalevolentShrine/Fuga (indices 6,5) first if ready, then unlanded Grade skills, then strongest remaining
+				for _, idx in ipairs(rest) do
+					if idx >= 5 then
+						table.insert(castOrder, idx)
+					end
+				end
+				for _, idx in ipairs(unlanded) do
+					table.insert(castOrder, idx)
+				end
+				for _, idx in ipairs(rest) do
+					if idx < 5 then
+						table.insert(castOrder, idx)
+					end
+				end
+			else
+				for idx = #styleDef.Abilities, 1, -1 do
+					table.insert(castOrder, idx)
+				end
+			end
+
+			for _, idx in ipairs(castOrder) do
 				local ab = styleDef.Abilities[idx]
 				if type(ab) == "table" and type(ab.Id) == "string" then
 					local abMeta = (weaponConfig and weaponConfig.AbilityById) and weaponConfig.AbilityById[ab.Id] or nil
@@ -480,17 +541,24 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 
 					if playerLv >= reqLevel and formOk and gradeOk then
 						local cdKey = ab.CooldownKey or ab.Id
+						local hasReadyAttr = (type(ab.ReadyAttribute) == "string")
 						local readyAt = 0
-						if type(ab.ReadyAttribute) == "string" then
+						if hasReadyAttr then
 							readyAt = tonumber(LocalPlayer:GetAttribute(ab.ReadyAttribute)) or 0
 						end
 						local baseSkillCd = tonumber(ab.Cooldown) or 1.0
 						if ab.SmallCooldown and LocalPlayer:GetAttribute("TitanForm") ~= true then
 							baseSkillCd = tonumber(ab.SmallCooldown) or baseSkillCd
 						end
-						-- Apply Cooldown upgrade multiplier (Attack multiplier applies to M1 click slot 1 when not Punches)
-						local mult = (idx == 1 and not styleDef.Punches) and atkMult or cdMult
-						local effCd = math.max(0.22, baseSkillCd * mult)
+						-- For server-clock ReadyAttribute skills (Fuga / MalevolentShrine), use a short 1.2s retry debounce
+						-- instead of locking out for 60-120s if a cast was dropped!
+						local effCd
+						if hasReadyAttr then
+							effCd = 1.2
+						else
+							local mult = (idx == 1 and not styleDef.Punches) and atkMult or cdMult
+							effCd = math.max(0.22, baseSkillCd * mult)
+						end
 						local localReady = (now - (self.skillCooldowns[cdKey] or 0)) >= effCd
 
 						if serverNow >= readyAt and localReady then
@@ -570,7 +638,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 
 	-- 4. Dash Punch burst (exact DashPunchClient protocol: Charge -> wait >= MinDash -> Boost (Q) -> Hit(planetId, freshHitPos, strikeTime=0.20))
 	local dashPunch = Utils.getRemote("DashPunch")
-	if self.config.AUTO_DASH_PUNCH and dashPunch and (now - self.lastDashAt) >= 4.5 then
+	if self.config.AUTO_DASH_PUNCH and dashPunch and not sukunaBusyActive and (now - self.lastDashAt) >= 4.5 then
 		self.lastDashAt = now
 		local targetPid = planetId
 		local fallbackHit = hitPos
@@ -877,6 +945,11 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		local wId, hasM, curM, capM = self.orch:getEquippedMasteryInfo()
 		local wLv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. tostring(wId))) or 1
 		local mTxt = hasM and string.format("M%d/%d", curM, capM) or "NoM"
+		if wId == "Sukuna" then
+			local sForm = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
+			local sGrade = tonumber(LocalPlayer:GetAttribute("SukunaGrade")) or 0
+			mTxt = string.format("%s · F%d G%d/6", mTxt, sForm, sGrade)
+		end
 		targetLbl.Text = string.format("%s · %s Lv%d (%s) · Last: %s", dName, wId, wLv, mTxt, tostring(self.lastSkillCast))
 		statusLbl.Text = self.statusText
 

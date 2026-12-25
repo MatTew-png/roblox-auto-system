@@ -33,7 +33,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v4.6] Starting Destroy Planets Auto Hub (Stud-UI Edition)...")
+print("[AutoHub v4.7] Starting Destroy Planets Auto Hub (Stud-UI + Sukuna Fix)...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -75,7 +75,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v4.6",
+	title = "Auto Hub v4.7",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,
@@ -153,8 +153,8 @@ hub:refresh()
 print("[AutoHub v4.6] Ready! Press F6 or click top-right '⚡ Auto Hub v4' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "🧱 Auto Hub v4.6 (Stud-UI)",
-		Text = "กลับมาใช้ Stud-UI เปลี่ยนได้ 6 ธีม + เอนจิน v4.5 ครบทั้งหมด!",
+		Title = "🧱 Auto Hub v4.7 (Stud-UI)",
+		Text = "แก้ Sukuna ครบ: รอ SukunaBusy + ไล่สกิลดัน Grade S! + Fuga/Shrine",
 		Duration = 4,
 	})
 end)
