@@ -1,17 +1,17 @@
 --!strict
 --[[
-	AutoTrain Module (Destroy Planets for Powers)
-	- Walks to the player's own ship PunchBag and fires Remotes.TrainStart cleanly
-	  (lets the game's own TrainClient handle legal RepTime punches with zero spam)
-	- Auto-claims Remotes.TrainBoostOffer via Remotes.TrainBoostClaim
-	- Optional Auto Buy & Equip Best PunchBag via Remotes.BuyBar / Remotes.EquipBag using Stats.Ore
+	AutoTrain Module v3.0 (Orchestrator-aware)
+	- Walks to player's own ship PunchBag and fires Remotes.TrainStart cleanly
+	- Respects Orchestrator priority lock (yields to Raid, Candy Crash, Roll Collect, Combat)
+	- Auto-claims Remotes.TrainBoostOffer -> Remotes.TrainBoostClaim
+	- Auto Buy & Equip Best PunchBag via Remotes.BuyBar / Remotes.EquipBag using Stats.Ore
+	- Triggers Dynamic Stone Swap ("Power" / Heavy Stone) while training
 ]]
 
 local CollectionService = game:GetService("CollectionService")
-local HttpService = game:GetService("HttpService")
-local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Utils = require(script.Parent.Parent.core.Utils)
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -28,45 +28,11 @@ export type Config = {
 local DEFAULT_CONFIG: Config = {
 	ENABLED = false,
 	AUTO_CLAIM_BOOST = true,
-	AUTO_UPGRADE_BAG = false,
+	AUTO_UPGRADE_BAG = true,
 	RETRY_INTERVAL = 1.5,
 }
 
-local function make(className: string, props: { [string]: any }, parent: Instance?): any
-	local obj = Instance.new(className)
-	for k, v in pairs(props) do
-		(obj :: any)[k] = v
-	end
-	if parent then
-		obj.Parent = parent
-	end
-	return obj
-end
-
-local function fmtNum(n: number): string
-	if n ~= n then
-		return "0"
-	end
-	local absN = math.abs(n)
-	local suffixes = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc" }
-	local idx = 1
-	while absN >= 1000 and idx < #suffixes do
-		absN /= 1000
-		idx += 1
-	end
-	if idx == 1 then
-		return tostring(math.floor(n + 0.5))
-	end
-	local sign = if n < 0 then "-" else ""
-	if absN >= 100 then
-		return string.format("%s%.0f%s", sign, absN, suffixes[idx])
-	elseif absN >= 10 then
-		return string.format("%s%.1f%s", sign, absN, suffixes[idx])
-	end
-	return string.format("%s%.2f%s", sign, absN, suffixes[idx])
-end
-
-function AutoTrain.new(overrides: { [string]: any }?)
+function AutoTrain.new(orchestrator: any, overrides: { [string]: any }?)
 	local cfg = table.clone(DEFAULT_CONFIG) :: any
 	if overrides then
 		for k, v in pairs(overrides) do
@@ -74,22 +40,16 @@ function AutoTrain.new(overrides: { [string]: any }?)
 		end
 	end
 
-	local shared = ReplicatedStorage:WaitForChild("Shared", 5)
-	local remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
-	local okCfg, trainConfig = pcall(function()
-		return shared and require(shared:WaitForChild("TrainConfig", 5) :: ModuleScript)
-	end)
-
 	local self = setmetatable({
+		orch = orchestrator,
 		config = cfg :: Config,
-		trainConfig = if okCfg and type(trainConfig) == "table" then trainConfig else nil,
-		trainStart = (remotes and remotes:WaitForChild("TrainStart", 5)) :: RemoteEvent?,
-		trainStop = (remotes and remotes:WaitForChild("TrainStop", 5)) :: RemoteEvent?,
-		trainBoostOffer = (remotes and remotes:FindFirstChild("TrainBoostOffer")) :: RemoteEvent?,
-		trainBoostClaim = (remotes and remotes:FindFirstChild("TrainBoostClaim")) :: RemoteEvent?,
-		buyBar = (remotes and remotes:FindFirstChild("BuyBar")) :: RemoteFunction?,
-		equipBag = (remotes and remotes:FindFirstChild("EquipBag")) :: RemoteFunction?,
-		pausedByOther = false,
+		trainConfig = Utils.getShared("TrainConfig", 5),
+		trainStart = Utils.getRemote("TrainStart", 3) :: RemoteEvent?,
+		trainStop = Utils.getRemote("TrainStop", 3) :: RemoteEvent?,
+		trainBoostOffer = Utils.getRemote("TrainBoostOffer", 2) :: RemoteEvent?,
+		trainBoostClaim = Utils.getRemote("TrainBoostClaim", 2) :: RemoteEvent?,
+		buyBar = Utils.getRemote("BuyBar", 2) :: RemoteFunction?,
+		equipBag = Utils.getRemote("EquipBag", 2) :: RemoteFunction?,
 		lastStartAttempt = 0,
 		lastBagCheck = 0,
 		statusText = "ปิดอยู่",
@@ -111,44 +71,15 @@ function AutoTrain:setStatus(text: string)
 	end
 end
 
-function AutoTrain:getCharParts(): (Model?, Humanoid?, BasePart?)
-	local char = LocalPlayer.Character
-	if not char then
-		return nil, nil, nil
-	end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local hrp = char:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not hum or not hrp or hum.Health <= 0 then
-		return nil, nil, nil
-	end
-	return char, hum, hrp
-end
-
 function AutoTrain:isTraining(): boolean
 	return LocalPlayer:GetAttribute("TrainingBar") ~= nil
 end
 
-function AutoTrain:getOre(): number
-	local stats = LocalPlayer:FindFirstChild("Stats")
-	local ore = stats and stats:FindFirstChild("Ore")
-	if ore and ore:IsA("NumberValue") then
-		return ore.Value
-	end
-	return 0
-end
-
 function AutoTrain:getOwnedBags(): { [number]: boolean }
 	local owned: { [number]: boolean } = { [1] = true }
-	local attr = LocalPlayer:GetAttribute("OwnedBags")
-	if typeof(attr) == "string" then
-		local ok, decoded = pcall(HttpService.JSONDecode, HttpService, attr)
-		if ok and type(decoded) == "table" then
-			for _, v in pairs(decoded) do
-				if type(v) == "number" then
-					owned[v] = true
-				end
-			end
-			return owned
+	for _, v in ipairs(Utils.decodeJsonList(LocalPlayer:GetAttribute("OwnedBags"))) do
+		if type(v) == "number" then
+			owned[v] = true
 		end
 	end
 	local tier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
@@ -167,10 +98,9 @@ function AutoTrain:getBoostRemaining(): number
 end
 
 function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
-	local _, _, hrp = self:getCharParts()
+	local _, _, hrp = Utils.getCharParts()
 	local myUid = LocalPlayer.UserId
-	local ships = workspace:FindFirstChild("Ships")
-	local myShip = ships and ships:FindFirstChild(tostring(myUid))
+	local myShip = Utils.getMyShip()
 
 	if myShip then
 		for _, bag in ipairs(CollectionService:GetTagged("PunchBag")) do
@@ -183,7 +113,7 @@ function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
 		end
 	end
 
-	-- Fallback: nearest PunchBag that does not belong to another player's ship
+	local ships = workspace:FindFirstChild("Ships")
 	local bestBag: Model? = nil
 	local bestBase: BasePart? = nil
 	local bestDist = math.huge
@@ -217,8 +147,8 @@ function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
 end
 
 function AutoTrain:walkToBag(base: BasePart): boolean
-	local _, hum, hrp = self:getCharParts()
-	if not hum or not hrp then
+	local _, _, hrp = Utils.getCharParts()
+	if not hrp then
 		return false
 	end
 
@@ -233,77 +163,10 @@ function AutoTrain:walkToBag(base: BasePart): boolean
 		end
 	end
 
-	if (hrp.Position - targetPos).Magnitude <= 6 then
-		return true
-	end
-
 	self:setStatus("กำลังเดินไปกระสอบซ้อม...")
-	local path = PathfindingService:CreatePath({
-		AgentRadius = 2.5,
-		AgentHeight = 5.5,
-		AgentCanJump = true,
-		WaypointSpacing = 4,
-	})
-	local ok = pcall(function()
-		path:ComputeAsync(hrp.Position, targetPos)
+	return Utils.walkToPosition(targetPos, 6, function()
+		return self.running and self.orch:canRun("Train", self.orch.PRIORITY.TRAIN)
 	end)
-
-	local waypoints = if ok and path.Status == Enum.PathStatus.Success then path:GetWaypoints() else nil
-	if not waypoints or #waypoints < 2 then
-		hum:MoveTo(targetPos)
-		local t0 = os.clock()
-		while self.running and (os.clock() - t0) < 6 do
-			_, hum, hrp = self:getCharParts()
-			if not hum or not hrp then
-				return false
-			end
-			if (hrp.Position - targetPos).Magnitude <= 6 then
-				hum:MoveTo(hrp.Position)
-				return true
-			end
-			task.wait(0.12)
-		end
-		return hrp ~= nil and (hrp.Position - targetPos).Magnitude <= 8
-	end
-
-	for i = 2, #waypoints do
-		if not self.running then
-			return false
-		end
-		_, hum, hrp = self:getCharParts()
-		if not hum or not hrp then
-			return false
-		end
-		if (hrp.Position - targetPos).Magnitude <= 6 then
-			hum:MoveTo(hrp.Position)
-			return true
-		end
-		local wp = waypoints[i]
-		if wp.Action == Enum.PathWaypointAction.Jump and hum.FloorMaterial ~= Enum.Material.Air then
-			hum.Jump = true
-		end
-		hum:MoveTo(wp.Position)
-		local wpT0 = os.clock()
-		while self.running and (os.clock() - wpT0) < 3.0 do
-			_, hum, hrp = self:getCharParts()
-			if not hum or not hrp then
-				return false
-			end
-			local dx = wp.Position.X - hrp.Position.X
-			local dz = wp.Position.Z - hrp.Position.Z
-			if math.sqrt(dx * dx + dz * dz) <= 3.5 then
-				break
-			end
-			task.wait(0.1)
-		end
-	end
-
-	_, hum, hrp = self:getCharParts()
-	if hum and hrp then
-		hum:MoveTo(hrp.Position)
-		return (hrp.Position - targetPos).Magnitude <= 8
-	end
-	return false
 end
 
 function AutoTrain:tryUpgradeBag()
@@ -323,9 +186,8 @@ function AutoTrain:tryUpgradeBag()
 
 	local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
 	local owned = self:getOwnedBags()
-	local ore = self:getOre()
+	local ore = self.orch:getOre()
 
-	-- Equip highest owned bag first
 	for i = #bars, curTier + 1, -1 do
 		if owned[i] and self.equipBag then
 			local ok, res = pcall(function()
@@ -338,7 +200,6 @@ function AutoTrain:tryUpgradeBag()
 		end
 	end
 
-	-- Buy next affordable higher bag
 	for i = #bars, curTier + 1, -1 do
 		local bar = bars[i]
 		if not owned[i] and type(bar.Cost) == "number" and ore >= bar.Cost and self.buyBar then
@@ -362,25 +223,36 @@ function AutoTrain:stopTrainingNow()
 end
 
 function AutoTrain:stepLoop()
+	-- Bag upgrade check can run whenever enabled even while yielding
+	if self.config.ENABLED then
+		self:tryUpgradeBag()
+	end
+
 	if not self.config.ENABLED then
+		self.orch:release("Train")
 		task.wait(0.4)
 		return
 	end
 
-	if self.pausedByOther then
-		self:setStatus("พักชั่วคราว (กำลังเก็บ Roll)")
-		task.wait(0.25)
+	if not self.orch:canRun("Train", self.orch.PRIORITY.TRAIN) then
+		self:setStatus("พักชั่วคราว (" .. self.orch:getOwnerLabel() .. ")")
+		task.wait(0.35)
 		return
 	end
 
-	local _, hum, hrp = self:getCharParts()
+	if not self.orch:claim("Train", self.orch.PRIORITY.TRAIN) then
+		task.wait(0.35)
+		return
+	end
+
+	local _, hum, hrp = Utils.getCharParts()
 	if not hum or not hrp then
 		self:setStatus("รอตัวละครเกิด...")
 		task.wait(0.5)
 		return
 	end
 
-	self:tryUpgradeBag()
+	self.orch:equipStoneFor("Train")
 
 	if self:isTraining() then
 		local boostRem = self:getBoostRemaining()
@@ -389,7 +261,7 @@ function AutoTrain:stepLoop()
 		else
 			self:setStatus("กำลังซ้อมอัตโนมัติ ✓")
 		end
-		task.wait(0.5)
+		task.wait(0.45)
 		return
 	end
 
@@ -403,7 +275,7 @@ function AutoTrain:stepLoop()
 	if (hrp.Position - base.Position).Magnitude > 8 then
 		local okWalk = self:walkToBag(base)
 		if not okWalk then
-			task.wait(0.6)
+			task.wait(0.5)
 			return
 		end
 	end
@@ -422,6 +294,7 @@ end
 function AutoTrain:setEnabled(nextState: boolean)
 	self.config.ENABLED = nextState
 	if not nextState then
+		self.orch:release("Train")
 		self:setStatus("ปิดอยู่")
 	else
 		self:setStatus("กำลังเชื่อมต่อกระสอบซ้อม...")
@@ -435,8 +308,9 @@ function AutoTrain:isEnabled(): boolean
 	return self.config.ENABLED
 end
 
-function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
+function AutoTrain:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
 	self.onChangeCallback = onStateChanged
+	local make = Utils.make
 
 	local card = make("Frame", {
 		LayoutOrder = 1,
@@ -452,7 +326,7 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 		Position = UDim2.fromOffset(10, 6),
 		Size = UDim2.new(1, -20, 0, 16),
 		Font = Enum.Font.GothamBold,
-		Text = "Bag: Leather Bag · Ore: 0",
+		Text = "Bag #1 · Ore: 0",
 		TextSize = 11,
 		TextColor3 = palette.TextSub,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -465,7 +339,7 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 		Size = UDim2.new(1, -20, 0, 22),
 		Font = Enum.Font.GothamBold,
 		Text = self.statusText,
-		TextSize = 13,
+		TextSize = 12,
 		TextColor3 = palette.Accent,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -483,72 +357,18 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 	make("UICorner", { CornerRadius = UDim.new(0, 8) }, toggleBtn)
 	local toggleStroke = make("UIStroke", { Color = palette.Stroke, Thickness = 1.2 }, toggleBtn)
 
-	local subRow = make("Frame", {
-		LayoutOrder = 3,
-		Size = UDim2.new(1, 0, 0, 30),
-		BackgroundTransparency = 1,
-	}, page)
-	make("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, subRow)
-
-	local boostBtn = make("TextButton", {
-		LayoutOrder = 1,
-		Size = UDim2.new(0.5, -3, 1, 0),
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-		TextColor3 = palette.TextMain,
-	}, subRow)
+	local subRow = make("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 }, page)
+	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, subRow)
+	local boostBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, subRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, boostBtn)
-
-	local upgradeBagBtn = make("TextButton", {
-		LayoutOrder = 2,
-		Size = UDim2.new(0.5, -3, 1, 0),
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-		TextColor3 = palette.TextMain,
-	}, subRow)
+	local upgradeBagBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, subRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, upgradeBagBtn)
 
-	local actRow = make("Frame", {
-		LayoutOrder = 4,
-		Size = UDim2.new(1, 0, 0, 28),
-		BackgroundTransparency = 1,
-	}, page)
-	make("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, actRow)
-
-	local walkBtn = make("TextButton", {
-		LayoutOrder = 1,
-		Size = UDim2.new(0.5, -3, 1, 0),
-		BackgroundColor3 = palette.BtnAlt,
-		BorderSizePixel = 0,
-		Font = Enum.Font.GothamBold,
-		Text = "เดินไปกระสอบ",
-		TextSize = 11,
-		TextColor3 = palette.TextMain,
-	}, actRow)
+	local actRow = make("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
+	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, actRow)
+	local walkBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "เดินไปกระสอบ", TextSize = 11, TextColor3 = palette.TextMain }, actRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, walkBtn)
-
-	local stopBtn = make("TextButton", {
-		LayoutOrder = 2,
-		Size = UDim2.new(0.5, -3, 1, 0),
-		BackgroundColor3 = palette.BtnAlt,
-		BorderSizePixel = 0,
-		Font = Enum.Font.GothamBold,
-		Text = "หยุดซ้อมตอนนี้",
-		TextSize = 11,
-		TextColor3 = palette.Warn,
-	}, actRow)
+	local stopBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "หยุดซ้อมตอนนี้", TextSize = 11, TextColor3 = palette.Warn }, actRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, stopBtn)
 
 	make("TextLabel", {
@@ -557,7 +377,7 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 		BackgroundTransparency = 1,
 		TextWrapped = true,
 		Font = Enum.Font.Gotham,
-		Text = "เชื่อมต่อกระสอบซ้อมบนยานอัตโนมัติ (ใช้ลูปชกจริงของ TrainClient ไม่สแปม Remote)",
+		Text = "ซ้อมผ่าน TrainClient จริง + เก็บ Boost อัตโนมัติ + สลับใส่ Heavy Stone เมื่อซ้อม (หลีกทางให้ Raid/Roll/Combat เอง)",
 		TextSize = 10,
 		TextColor3 = palette.TextSub,
 	}, page)
@@ -576,12 +396,10 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 	table.insert(self.connections, walkBtn.Activated:Connect(function()
 		task.spawn(function()
 			local bag, base = self:findMyPunchBag()
-			if bag and base then
-				if self:walkToBag(base) and self.trainStart then
-					pcall(function()
-						(self.trainStart :: RemoteEvent):FireServer(bag)
-					end)
-				end
+			if bag and base and self:walkToBag(base) and self.trainStart then
+				pcall(function()
+					(self.trainStart :: RemoteEvent):FireServer(bag)
+				end)
 			end
 		end)
 	end))
@@ -595,8 +413,8 @@ function AutoTrain:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
 		local bars = self.trainConfig and self.trainConfig.Bars
 		local bar = bars and bars[math.clamp(tier, 1, #bars)]
 		local barName = if bar then tostring(bar.Name) else ("Tier " .. tostring(tier))
-		local pwrRep = if bar and bar.PowerPerRep then fmtNum(bar.PowerPerRep) else "?"
-		bagInfoLbl.Text = string.format("Bag #%d %s (+%s/rep) · Ore: %s", tier, barName, pwrRep, fmtNum(self:getOre()))
+		local pwrRep = if bar and bar.PowerPerRep then Utils.fmtNum(bar.PowerPerRep) else "?"
+		bagInfoLbl.Text = string.format("Bag #%d %s (+%s/rep) · Ore: %s", tier, barName, pwrRep, Utils.fmtNum(self.orch:getOre()))
 		statusLbl.Text = self.statusText
 
 		if self.config.ENABLED then
@@ -639,17 +457,6 @@ function AutoTrain:start()
 		end))
 	end
 
-	table.insert(self.connections, LocalPlayer:GetAttributeChangedSignal("TrainingBar"):Connect(function()
-		if self.onChangeCallback then
-			self.onChangeCallback()
-		end
-	end))
-	table.insert(self.connections, LocalPlayer:GetAttributeChangedSignal("BarTier"):Connect(function()
-		if self.onChangeCallback then
-			self.onChangeCallback()
-		end
-	end))
-
 	self.loopThread = task.spawn(function()
 		while self.running do
 			self:stepLoop()
@@ -659,6 +466,7 @@ end
 
 function AutoTrain:destroy()
 	self.running = false
+	self.orch:release("Train")
 	for _, conn in ipairs(self.connections) do
 		conn:Disconnect()
 	end

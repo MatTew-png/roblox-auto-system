@@ -1,15 +1,12 @@
 --!strict
 --[[
-	AutoRankUp Module (Destroy Planets for Powers)
-	- Monitors LocalPlayer.Stats.Power vs RebirthConfig.Next(RebirthConfig.Of(LocalPlayer))
-	- Automatically invokes Remotes.RebirthAction:InvokeServer("Rebirth") when threshold is reached
-	- Live progress bar, Rank Name, Multiplier preview, and 1-click Rank Up Now button
+	AutoRankUp Module v3.0 (Destroy Planets for Powers)
+	- Monitors LocalPlayer.Stats.Power vs RebirthConfig.Next(rank)
+	- Invokes Remotes.RebirthAction:InvokeServer("Rebirth") immediately on threshold
+	- Non-blocking background service (works seamlessly with Train / Combat / Events)
 ]]
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local LocalPlayer = Players.LocalPlayer
+local Utils = require(script.Parent.Parent.core.Utils)
 
 local AutoRankUp = {}
 AutoRankUp.__index = AutoRankUp
@@ -26,41 +23,7 @@ local DEFAULT_CONFIG: Config = {
 	DEBOUNCE_SEC = 1.5,
 }
 
-local function make(className: string, props: { [string]: any }, parent: Instance?): any
-	local obj = Instance.new(className)
-	for k, v in pairs(props) do
-		(obj :: any)[k] = v
-	end
-	if parent then
-		obj.Parent = parent
-	end
-	return obj
-end
-
-local function fmtNum(n: number): string
-	if n ~= n then
-		return "0"
-	end
-	local absN = math.abs(n)
-	local suffixes = { "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd" }
-	local idx = 1
-	while absN >= 1000 and idx < #suffixes do
-		absN /= 1000
-		idx += 1
-	end
-	if idx == 1 then
-		return tostring(math.floor(n + 0.5))
-	end
-	local sign = if n < 0 then "-" else ""
-	if absN >= 100 then
-		return string.format("%s%.0f%s", sign, absN, suffixes[idx])
-	elseif absN >= 10 then
-		return string.format("%s%.1f%s", sign, absN, suffixes[idx])
-	end
-	return string.format("%s%.2f%s", sign, absN, suffixes[idx])
-end
-
-function AutoRankUp.new(overrides: { [string]: any }?)
+function AutoRankUp.new(orchestrator: any, overrides: { [string]: any }?)
 	local cfg = table.clone(DEFAULT_CONFIG) :: any
 	if overrides then
 		for k, v in pairs(overrides) do
@@ -68,16 +31,11 @@ function AutoRankUp.new(overrides: { [string]: any }?)
 		end
 	end
 
-	local shared = ReplicatedStorage:WaitForChild("Shared", 5)
-	local remotes = ReplicatedStorage:WaitForChild("Remotes", 5)
-	local okRebirth, rebirthConfig = pcall(function()
-		return shared and require(shared:WaitForChild("RebirthConfig", 5) :: ModuleScript)
-	end)
-
 	local self = setmetatable({
+		orch = orchestrator,
 		config = cfg :: Config,
-		rebirthConfig = if okRebirth and type(rebirthConfig) == "table" then rebirthConfig else nil,
-		rebirthAction = (remotes and remotes:WaitForChild("RebirthAction", 5)) :: RemoteFunction?,
+		rebirthConfig = Utils.getShared("RebirthConfig", 5),
+		rebirthAction = Utils.getRemote("RebirthAction", 3) :: RemoteFunction?,
 		lastAttemptAt = 0,
 		busy = false,
 		statusText = "ปิดอยู่",
@@ -99,18 +57,9 @@ function AutoRankUp:setStatus(text: string)
 	end
 end
 
-function AutoRankUp:getPower(): number
-	local stats = LocalPlayer:FindFirstChild("Stats")
-	local pwr = stats and stats:FindFirstChild("Power")
-	if pwr and pwr:IsA("NumberValue") then
-		return pwr.Value
-	end
-	return 0
-end
-
 function AutoRankUp:getRankInfo(): (number, number?, number, number, string)
 	local rc = self.rebirthConfig
-	local rank = if rc and rc.Of then rc.Of(LocalPlayer) else (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
+	local rank = self.orch:getRank()
 	local nextReq = if rc and rc.Next then rc.Next(rank) else nil
 	local mult = if rc and rc.Multiplier then rc.Multiplier(rank) else 1
 	local nextMult = if rc and rc.Multiplier then rc.Multiplier(rank + 1) else mult
@@ -133,10 +82,10 @@ function AutoRankUp:tryRankUp(force: boolean?): boolean
 		return false
 	end
 
-	local power = self:getPower()
+	local power = self.orch:getPower()
 	if power < nextReq then
 		if force then
-			self:setStatus(string.format("Power ยังไม่พอ (%s / %s)", fmtNum(power), fmtNum(nextReq)))
+			self:setStatus(string.format("Power ยังไม่พอ (%s / %s)", Utils.fmtNum(power), Utils.fmtNum(nextReq)))
 		end
 		return false
 	end
@@ -155,9 +104,7 @@ function AutoRankUp:tryRankUp(force: boolean?): boolean
 	self.busy = false
 
 	if ok and type(res) == "table" and res.Ok then
-		local rc = self.rebirthConfig
-		local newRank = if rc and rc.Of then rc.Of(LocalPlayer) else (tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0)
-		self:setStatus(string.format("Rank Up สำเร็จ → Rank %d!", newRank))
+		self:setStatus(string.format("Rank Up สำเร็จ → Rank %d!", self.orch:getRank()))
 		return true
 	end
 
@@ -179,7 +126,7 @@ function AutoRankUp:stepLoop()
 		return
 	end
 
-	local power = self:getPower()
+	local power = self.orch:getPower()
 	if power >= nextReq then
 		self:tryRankUp(false)
 	else
@@ -206,8 +153,9 @@ function AutoRankUp:isEnabled(): boolean
 	return self.config.ENABLED
 end
 
-function AutoRankUp:mountTab(page: Frame, palette: any, onStateChanged: () -> ())
+function AutoRankUp:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
 	self.onChangeCallback = onStateChanged
+	local make = Utils.make
 
 	local card = make("Frame", {
 		LayoutOrder = 1,
@@ -298,7 +246,7 @@ function AutoRankUp:mountTab(page: Frame, palette: any, onStateChanged: () -> ()
 		BackgroundTransparency = 1,
 		TextWrapped = true,
 		Font = Enum.Font.Gotham,
-		Text = "เลื่อน Rank อัตโนมัติทันทีเมื่อ Power ถึงเกณฑ์ของ RebirthConfig (รีเซ็ตเฉพาะ Power ตามระบบเกม)",
+		Text = "เลื่อน Rank อัตโนมัติทันทีเมื่อ Power ถึงเกณฑ์ของ RebirthConfig (รีเซ็ตเฉพาะ Power แต่คูณทั้ง Power & Ore ถาวร)",
 		TextSize = 10,
 		TextColor3 = palette.TextSub,
 	}, page)
@@ -314,12 +262,12 @@ function AutoRankUp:mountTab(page: Frame, palette: any, onStateChanged: () -> ()
 
 	return function()
 		local rank, nextReq, mult, nextMult, rankName = self:getRankInfo()
-		local power = self:getPower()
+		local power = self.orch:getPower()
 		if nextReq then
 			local ratio = math.clamp(power / math.max(1, nextReq), 0, 1)
 			barFill.Size = UDim2.fromScale(ratio, 1)
 			barFill.BackgroundColor3 = if ratio >= 1 then palette.Gold else palette.On
-			barText.Text = string.format("%s / %s (%.0f%%)", fmtNum(power), fmtNum(nextReq), ratio * 100)
+			barText.Text = string.format("%s / %s (%.0f%%)", Utils.fmtNum(power), Utils.fmtNum(nextReq), ratio * 100)
 			rankLbl.Text = string.format("Rank %d · %s (x%.2f → x%.2f)", rank, rankName, mult, nextMult)
 		else
 			barFill.Size = UDim2.fromScale(1, 1)
@@ -346,23 +294,6 @@ function AutoRankUp:start()
 		return
 	end
 	self.running = true
-
-	table.insert(self.connections, LocalPlayer:GetAttributeChangedSignal("Rebirths"):Connect(function()
-		if self.onChangeCallback then
-			self.onChangeCallback()
-		end
-	end))
-
-	local stats = LocalPlayer:FindFirstChild("Stats")
-	local pwr = stats and stats:FindFirstChild("Power")
-	if pwr and pwr:IsA("NumberValue") then
-		table.insert(self.connections, pwr:GetPropertyChangedSignal("Value"):Connect(function()
-			if self.onChangeCallback then
-				self.onChangeCallback()
-			end
-		end))
-	end
-
 	self.loopThread = task.spawn(function()
 		while self.running do
 			self:stepLoop()
