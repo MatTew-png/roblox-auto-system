@@ -294,11 +294,12 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 			Utils.fmtNum(self.orch:getShards()),
 			Utils.fmtNum(self.orch:getCandy())
 		)
+		local snap = self.orch:getGoalSnapshot()
 		techLbl.Text = string.format(
 			"Reactor Lv.%d/9 · Ship Lv.%d/5 · Goal: %s",
 			self.orch:getReactorLevel(),
 			self.orch:getShipLevel(),
-			tostring(self.orch.currentGoalLabel or self.orch:getOwnerLabel())
+			snap.activeLabel
 		)
 		toastLbl.Text = self.toastText
 

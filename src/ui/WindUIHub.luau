@@ -370,6 +370,23 @@ function WindUIHub:buildAllTabs()
 		Desc = "กำลังโหลดข้อมูลเกม...",
 	})
 
+	local goalCard = homeTab:Paragraph({
+		Title = "🎯 Goal: กำลังคำนวณเป้าหมาย...",
+		Desc = "กำลังตรวจสอบ Rank / ดาวถัดไป / กระสอบ / Mastery...",
+	})
+
+	local goalBar = nil
+	pcall(function()
+		if type(homeTab.ProgressBar) == "function" then
+			goalBar = homeTab:ProgressBar({
+				Title = "ความคืบหน้าเป้าหมายปัจจุบัน (Goal Progress)",
+				Desc = "0%",
+				Value = { Min = 0, Max = 100, Default = 0 },
+				ShowValue = true,
+			})
+		end
+	end)
+
 	local autopilotTgl = homeTab:Toggle({
 		Title = "Full Autopilot (ครบวงจร)",
 		Desc = "เปิด/ปิดระบบอัตโนมัติทั้งหมดตาม Stage Preset ที่เลือก (Raid > Candy > Roll > Combat > Train)",
@@ -484,24 +501,36 @@ function WindUIHub:buildAllTabs()
 		local curPid = orch:getCurrentPlanetId() or "-"
 		local wId, hasM, curM, capM = orch:getEquippedMasteryInfo()
 		local mTxt = hasM and string.format("%s M%d/%d", wId, curM, capM) or wId
+		local snap = orch:getGoalSnapshot()
+
 		local titleTxt = string.format("%s (%d/%d) · Rank %d · %s", curPid, cleared, total, orch:getRank(), mTxt)
 		local descTxt = string.format(
-			"Power: %s  |  Ore: %s  |  Shards: %s  |  Candy: %s\nReactor Lv.%d/9  |  Ship Lv.%d/5\nGoal: %s",
+			"Power: %s  |  Ore: %s  |  Shards: %s  |  Candy: %s\nReactor Lv.%d/9  |  Ship Lv.%d/5  |  Active: %s",
 			Utils.fmtNum(orch:getPower()),
 			Utils.fmtNum(orch:getOre()),
 			Utils.fmtNum(orch:getShards()),
 			Utils.fmtNum(orch:getCandy()),
 			orch:getReactorLevel(),
 			orch:getShipLevel(),
-			tostring(orch.currentGoalLabel or orch:getOwnerLabel())
+			tostring(orch:getOwnerLabel())
 		)
 		safeSetParagraph(homeStats, titleTxt, descTxt)
+		safeSetParagraph(goalCard, "🎯 Goal: " .. snap.activeLabel, snap.detailText)
+		if goalBar then
+			pcall(function()
+				goalBar:Set(math.floor(snap.pct + 0.5))
+				if type(goalBar.SetDesc) == "function" then
+					goalBar:SetDesc(snap.activeLabel)
+				end
+			end)
+		end
+
 		safeSetToggle(autopilotTgl, orch.autopilotEnabled == true)
 		safeSetDropdown(presetDd, PRESET_LABELS[orch.activePreset] or "Mid (G3-7)")
 		safeSetToggle(afkTgl, orch.antiAfkEnabled == true)
 		safeSetToggle(stoneTgl, orch.dynamicStoneSwap == true)
 		if dashboard then
-			dashboard.toastText = tostring(orch.currentGoalLabel or "Idle")
+			dashboard.toastText = snap.activeLabel
 		end
 	end)
 

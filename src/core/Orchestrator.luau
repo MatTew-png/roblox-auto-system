@@ -448,6 +448,111 @@ function Orchestrator:decideGoal()
 	return "Train", nil
 end
 
+-- Always-fresh Goal & Milestone Snapshot for UI (never stuck on "Idle"!)
+function Orchestrator:getGoalSnapshot()
+	local power = self:getPower()
+	local ore = self:getOre()
+	local rank = self:getRank()
+	local nextRankReq = self:getNextRankReq()
+	local _, _, highestUnlocked, nextUnoblit = self:getPlanetProgress()
+	local pc = Utils.getShared("PlanetConfig")
+	local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
+	local targetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+	local wId, hasM, curM, capM, isMaxed = self:getEquippedMasteryInfo()
+
+	local tc = Utils.getShared("TrainConfig")
+	local bars = tc and tc.Bars
+	local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
+	local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
+
+	-- Determine active live goal label + percentage
+	local activeLabel = self.currentGoalLabel
+	local pct = 0
+
+	if self.activeOwner == "Raid" then
+		activeLabel = "🔥 Raid Boss (:00) กำลังตีบอส"
+		pct = 100
+	elseif self.activeOwner == "CandyCrash" then
+		activeLabel = "🍬 Candy Event (:15) ฟาร์มลูปถอย 2 ขั้น"
+		pct = 100
+	elseif self.activeOwner == "RollCollect" then
+		activeLabel = "🎲 กำลังเก็บผลสุ่ม Core Reactor"
+		pct = 100
+	else
+		-- Compute live decision so Goal is ALWAYS up-to-date even when AutoCombat is off or paused
+		local goalKind = self:decideGoal()
+		activeLabel = self.currentGoalLabel
+
+		if goalKind == "Mastery" and hasM and capM > 0 then
+			pct = math.clamp((curM / capM) * 100, 0, 100)
+		elseif goalKind == "PushPlanet" then
+			pct = 100
+		elseif goalKind == "OreForBag" and nextBar and type(nextBar.Cost) == "number" and nextBar.Cost > 0 then
+			pct = math.clamp((ore / nextBar.Cost) * 100, 0, 100)
+		else
+			-- Training or Idle: show progress toward the closest Power milestone (Rank Up vs Next Planet)
+			local goalPwr = nil
+			local goalName = nil
+			if nextRankReq and targetRec then
+				if nextRankReq <= targetRec then
+					goalPwr = nextRankReq
+					goalName = "Rank " .. tostring(rank + 1)
+				else
+					goalPwr = targetRec
+					goalName = tostring(nextUnoblit.Name or nextUnoblit.Id)
+				end
+			elseif nextRankReq then
+				goalPwr = nextRankReq
+				goalName = "Rank " .. tostring(rank + 1)
+			elseif targetRec and nextUnoblit then
+				goalPwr = targetRec
+				goalName = tostring(nextUnoblit.Name or nextUnoblit.Id)
+			end
+
+			if goalPwr and goalPwr > 0 then
+				pct = math.clamp((power / goalPwr) * 100, 0, 100)
+				if goalKind == "Idle" or activeLabel == "Idle" or activeLabel == "ซ้อมหมัด (Train Only)" then
+					local prefix = (goalKind == "Idle") and "เป้าหมายถัดไป → " or "ซ้อมหมัด → "
+					activeLabel = string.format("%s%s (%s / %s · %.0f%%)", prefix, goalName, Utils.fmtNum(power), Utils.fmtNum(goalPwr), pct)
+				end
+			elseif highestUnlocked and (goalKind == "Idle" or activeLabel == "Idle") then
+				activeLabel = "ฟาร์มดาวสูงสุด (" .. tostring(highestUnlocked.Name or highestUnlocked.Id) .. ")"
+				pct = 100
+			end
+		end
+	end
+
+	-- Build crisp milestone breakdown lines
+	local rankLine = nextRankReq
+		and string.format("Rank %d: %s / %s (%.0f%%)", rank + 1, Utils.fmtNum(power), Utils.fmtNum(nextRankReq), math.clamp((power / math.max(1, nextRankReq)) * 100, 0, 100))
+		or string.format("Rank %d (MAX)", rank)
+
+	local planetLine = "ปลดครบทุกดาวแล้ว!"
+	if nextUnoblit then
+		local pName = tostring(nextUnoblit.Name or nextUnoblit.Id)
+		if targetRec and targetRec > 0 then
+			planetLine = string.format("ดาว %s: Power %s / %s (%.0f%%)", pName, Utils.fmtNum(power), Utils.fmtNum(targetRec), math.clamp((power / targetRec) * 100, 0, 100))
+		else
+			planetLine = "ดาวถัดไป: " .. pName
+		end
+	end
+
+	local bagLine = string.format("Bag #%d (MAX)", curTier)
+	if nextBar and type(nextBar.Cost) == "number" and nextBar.Cost > 0 then
+		bagLine = string.format("Bag #%d: Ore %s / %s (%.0f%%)", curTier + 1, Utils.fmtNum(ore), Utils.fmtNum(nextBar.Cost), math.clamp((ore / nextBar.Cost) * 100, 0, 100))
+	end
+
+	local masteryLine = hasM
+		and string.format("Mastery %s: %d/%d%s", wId, curM, capM, isMaxed and " (MAX)" or "")
+		or ("อาวุธ: " .. tostring(wId))
+
+	return {
+		activeLabel = tostring(activeLabel or "Idle"),
+		pct = pct,
+		detailText = string.format("• %s\n• %s\n• %s  |  %s", rankLine, planetLine, bagLine, masteryLine),
+	}
+end
+
 function Orchestrator:getRaidState()
 	if not self.raidState or not self.raidState.Parent then
 		self.raidState = ReplicatedStorage:FindFirstChild("RaidState")
