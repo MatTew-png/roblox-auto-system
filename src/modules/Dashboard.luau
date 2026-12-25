@@ -155,7 +155,7 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 
 	local afkBtn = make("TextButton", {
 		LayoutOrder = 1,
-		Size = UDim2.new(0.5, -3, 1, 0),
+		Size = UDim2.new(0.30, -4, 1, 0),
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
 		Font = Enum.Font.GothamBold,
@@ -166,7 +166,7 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 
 	local stoneBtn = make("TextButton", {
 		LayoutOrder = 2,
-		Size = UDim2.new(0.5, -3, 1, 0),
+		Size = UDim2.new(0.32, -4, 1, 0),
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
 		Font = Enum.Font.GothamBold,
@@ -174,6 +174,17 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 		TextColor3 = palette.TextMain,
 	}, qolRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, stoneBtn)
+
+	local stratBtn = make("TextButton", {
+		LayoutOrder = 3,
+		Size = UDim2.new(0.38, -4, 1, 0),
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextColor3 = palette.TextMain,
+	}, qolRow)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, stratBtn)
 
 	local actRow = make("Frame", {
 		LayoutOrder = 6,
@@ -253,6 +264,15 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 		onStateChanged()
 	end))
 
+	table.insert(self.connections, stratBtn.Activated:Connect(function()
+		local order = { "Smart", "PlanetFirst", "TrainFirst" }
+		local idx = table.find(order, self.orch.farmStrategy or "Smart") or 1
+		local nextStrat = order[(idx % #order) + 1]
+		self.orch.farmStrategy = nextStrat
+		self.toastText = "เปลี่ยนกลยุทธ์ฟาร์มเป็น: " .. nextStrat
+		onStateChanged()
+	end))
+
 	table.insert(self.connections, codesBtn.Activated:Connect(function()
 		task.spawn(function()
 			if self.economy and self.economy.redeemAllCodes then
@@ -318,10 +338,22 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 		end
 
 		afkBtn.BackgroundColor3 = self.orch.antiAfkEnabled and palette.AccentDim or palette.BtnAlt
-		afkBtn.Text = self.orch.antiAfkEnabled and "Anti-AFK: เปิด" or "Anti-AFK: ปิด"
+		afkBtn.Text = self.orch.antiAfkEnabled and "AFK: เปิด" or "AFK: ปิด"
 
 		stoneBtn.BackgroundColor3 = self.orch.dynamicStoneSwap and palette.AccentDim or palette.BtnAlt
-		stoneBtn.Text = self.orch.dynamicStoneSwap and "สลับ Stone อัตโนมัติ: เปิด" or "สลับ Stone: ปิด"
+		stoneBtn.Text = self.orch.dynamicStoneSwap and "Stone: เปิด" or "Stone: ปิด"
+
+		local strat = self.orch.farmStrategy or "Smart"
+		if strat == "PlanetFirst" then
+			stratBtn.BackgroundColor3 = palette.On
+			stratBtn.Text = "🪐 Planet First"
+		elseif strat == "TrainFirst" then
+			stratBtn.BackgroundColor3 = palette.Warn
+			stratBtn.Text = "🥊 Train First"
+		else
+			stratBtn.BackgroundColor3 = palette.AccentDim
+			stratBtn.Text = "⚖️ Smart Break-Even"
+		end
 	end
 end
 

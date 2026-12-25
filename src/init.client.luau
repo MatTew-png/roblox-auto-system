@@ -76,7 +76,7 @@ local function mountBuiltinHub()
 	end
 	local hub = AutoHub.new({
 		guiName = "RobloxAutoHubGui",
-		title = "Auto Hub v4.3",
+		title = "Auto Hub v4.4",
 		toggleKey = Enum.KeyCode.F6,
 		orchestrator = orch,
 		theme = orch.uiTheme,
@@ -136,7 +136,7 @@ local function mountBuiltinHub()
 end
 
 local windHub, windErr = WindUIHub.tryCreate({
-	title = "Auto Hub v4.3",
+	title = "Auto Hub v4.4",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	modules = {

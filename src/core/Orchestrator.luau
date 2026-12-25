@@ -55,6 +55,7 @@ function Orchestrator.new()
 		_lastOre = 0,
 		powerRate = 0,
 		oreRate = 0,
+		oreSampleSeconds = 0,
 
 		raidState = ReplicatedStorage:FindFirstChild("RaidState"),
 
@@ -405,7 +406,7 @@ function Orchestrator:decideGoal()
 		local planets = workspace:FindFirstChild("Planets")
 		local pObj = planets and planets:FindFirstChild(nextUnoblit.Id)
 		local midKill = false
-		if pObj and pObj:GetAttribute("Obliterated") ~= true and power >= recNext * 0.80 then
+		if pObj and pObj:GetAttribute("Obliterated") ~= true and power >= recNext * 0.35 then
 			local hp = tonumber(pObj:GetAttribute("Health")) or 1
 			local hpMax = tonumber(pObj:GetAttribute("HealthMax")) or 1
 			if hpMax > 0 and (hp / hpMax) < 0.96 then
@@ -417,7 +418,7 @@ function Orchestrator:decideGoal()
 				self.currentGoalLabel = "รอดาว " .. tostring(nextUnoblit.Name or nextUnoblit.Id) .. " เกิด → ซ้อมหมัดรอ!"
 				return "Train", nil
 			end
-			self.currentGoalLabel = string.format("ตีปลดดาว %s (Power ถึง %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(recNext))
+			self.currentGoalLabel = string.format("ตีปลดดาว %s (%.0f%% ของแนะนำ)", tostring(nextUnoblit.Name or nextUnoblit.Id), recNext > 0 and (power / recNext) * 100 or 100)
 			return "PushPlanet", nextUnoblit
 		end
 	end
@@ -487,17 +488,17 @@ function Orchestrator:decideGoal()
 						goalPwr = nextRankReq or targetRec
 					end
 
-					if self.oreRate > 0 and self.powerRate > 0 and goalPwr and goalPwr > power then
+					if self.oreSampleSeconds >= 12 and self.oreRate > 0 and self.powerRate > 0 and goalPwr and goalPwr > power then
 						local tFarm = (nextBar.Cost - ore) / self.oreRate
 						local tTrain = (goalPwr - power) / self.powerRate
 						if tFarm < (tTrain * savingsRatio) and tFarm <= 600 then
 							shouldFarmBag = true
 							reasonLabel = string.format("Break-Even Bag #%d (ฟาร์ม %s < คุ้ม %s)", curTier + 1, Utils.fmtTime(tFarm), Utils.fmtTime(tTrain * savingsRatio))
 						end
-					elseif ore >= (nextBar.Cost * 0.20) and self.oreRate <= 0 then
-						-- One-time probe when Ore >= 20% and Ore/s hasn't been measured yet
+					elseif ore >= (nextBar.Cost * 0.15) then
+						-- Probe planet Ore/s for at least 12s before deciding to abandon Bag upgrade (avoids tiny 1.5s chip bias!)
 						shouldFarmBag = true
-						reasonLabel = string.format("วัด Ore/s → Bag #%d (%.0f%%)", curTier + 1, pctBag)
+						reasonLabel = string.format("ฟาร์มวัด Ore → Bag #%d (%.0f%%)", curTier + 1, pctBag)
 					end
 				end
 			end
@@ -556,13 +557,16 @@ function Orchestrator:sampleRates()
 		self._lastPower = power
 	end
 
-	local inPlanetMode = (self.activeOwner == "Combat" or self.activeOwner == "CandyCrash" or self.activeOwner == "Raid")
-	if dOre > 0 and inPlanetMode then
+	if dOre > 0 then
 		local inst = dOre / dt
-		self.oreRate = (self.oreRate > 0) and (self.oreRate * 0.72 + inst * 0.28) or inst
+		self.oreRate = (self.oreRate > 0) and (self.oreRate * 0.65 + inst * 0.35) or inst
+		self.oreSampleSeconds = self.oreSampleSeconds + math.min(dt, 6)
 	elseif dOre < 0 then
 		-- Bag / upgrade purchase spent Ore: ignore sample delta
 		self._lastOre = ore
+	elseif self.activeOwner == "Combat" or self.activeOwner == "CandyCrash" or self.activeOwner == "Raid" then
+		-- Count active combat time toward probe window even between chunk drops
+		self.oreSampleSeconds = self.oreSampleSeconds + math.min(dt, 6)
 	end
 
 	self._lastSampleAt = now
