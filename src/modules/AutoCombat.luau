@@ -220,6 +220,9 @@ function AutoCombat:findLoadedPlanet(preferId)
 			if ok then
 				return direct, pid, c, r
 			end
+			-- Strict lock: if our requested planet exists in workspace but is Obliterated/Regrowing,
+			-- DO NOT jump across space to another random planet (prevents Gameplay Paused streaming freezes!)
+			return nil, nil, nil, nil
 		end
 	end
 

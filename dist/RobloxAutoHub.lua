@@ -1173,18 +1173,18 @@ __MODULES["core.Orchestrator"] = function()
 			return "Mastery", nil
 		end
 
-		local _, _, highestUnlocked, nextUnoblit, bestByPower, highestIdx = self:getPlanetProgress()
+		local _, _, highestUnlocked, nextUnoblit, bestByPower = self:getPlanetProgress()
 		local pc = Utils.getShared("PlanetConfig")
 		local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
 		local power = self:getPower()
 
-		-- Priority 2: If Power reaches Recommended Power of the next un-obliterated planet (or already damaging it), finish obliterating it!
+		-- Priority 2: If Power reaches Recommended Power of the next un-obliterated planet (or already damaging it with >= 80% rec), obliterate it!
 		if nextUnoblit then
 			local recNext = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
 			local planets = workspace:FindFirstChild("Planets")
 			local pObj = planets and planets:FindFirstChild(nextUnoblit.Id)
 			local midKill = false
-			if pObj and pObj:GetAttribute("Obliterated") ~= true then
+			if pObj and pObj:GetAttribute("Obliterated") ~= true and power >= recNext * 0.80 then
 				local hp = tonumber(pObj:GetAttribute("Health")) or 1
 				local hpMax = tonumber(pObj:GetAttribute("HealthMax")) or 1
 				if hpMax > 0 and (hp / hpMax) < 0.96 then
@@ -1197,16 +1197,16 @@ __MODULES["core.Orchestrator"] = function()
 			end
 		end
 
-		-- Priority 3: If Training Bag is behind our Galaxy progression and we have enough Power to crush bestByPower, farm Ore for the next Bag!
+		-- Priority 3: ONLY farm Ore for next Bag if Ore is already >= 45% of next Bag cost (within quick reach, never trapping you on a future-galaxy Bag!)
 		local tc = Utils.getShared("TrainConfig")
 		local bars = tc and tc.Bars
 		local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
 		local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
-		local targetBagForGalaxy = math.min(type(bars) == "table" and #bars or 102, math.max(2, math.floor(highestIdx * 1.6)))
-		if nextBar and type(nextBar.Cost) == "number" and curTier < targetBagForGalaxy and self:getOre() < nextBar.Cost and bestByPower then
+		local ore = self:getOre()
+		if nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and ore >= (nextBar.Cost * 0.45) and bestByPower then
 			local recFarm = recMap and tonumber(recMap[bestByPower.Id]) or 0
 			if power >= recFarm then
-				self.currentGoalLabel = string.format("ตี %s เก็บ Ore ซื้อ Bag #%d", tostring(bestByPower.Name or bestByPower.Id), curTier + 1)
+				self.currentGoalLabel = string.format("ตี %s ปิดยอด Bag #%d (%.0f%%)", tostring(bestByPower.Name or bestByPower.Id), curTier + 1, (ore / nextBar.Cost) * 100)
 				return "OreForBag", bestByPower
 			end
 		end
@@ -2537,6 +2537,9 @@ __MODULES["modules.AutoCombat"] = function()
 				if ok then
 					return direct, pid, c, r
 				end
+				-- Strict lock: if our requested planet exists in workspace but is Obliterated/Regrowing,
+				-- DO NOT jump across space to another random planet (prevents Gameplay Paused streaming freezes!)
+				return nil, nil, nil, nil
 			end
 		end
 
@@ -5974,7 +5977,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v3.5] Starting Destroy Planets Auto Hub...")
+print("[AutoHub v3.6] Starting Destroy Planets Auto Hub...")
 
 local Utils = __require("core.Utils")
 local Orchestrator = __require("core.Orchestrator")
@@ -6016,7 +6019,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.5",
+	title = "Auto Hub v3.6",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -6090,11 +6093,11 @@ autoRoll:start()
 autoRankUp:start()
 hub:refresh()
 
-print("[AutoHub v3.5] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
+print("[AutoHub v3.6] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "⚡ Auto Hub v3.5",
-		Text = "โหลดสำเร็จ! ฝัง Catalog ครบ 21 อาวุธ+Fist ยิงสกิลตรงทุกตัว",
+		Title = "⚡ Auto Hub v3.6",
+		Text = "โหลดสำเร็จ! แก้ลอจิกซ้อมหมัด→RankUp→ตีดาว + ล็อกดาวไม่ให้วาร์ปมั่ว",
 		Duration = 4,
 	})
 end)
