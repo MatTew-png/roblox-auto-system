@@ -45,6 +45,7 @@ function Orchestrator.new()
 		dynamicStoneSwap = true,
 		activePreset = "Mid",
 		uiTheme = "Stud",
+		windTheme = "Dark",
 		currentGoalLabel = "Idle",
 
 		raidState = ReplicatedStorage:FindFirstChild("RaidState"),
@@ -711,6 +712,7 @@ function Orchestrator:exportConfig()
 		antiAfk = self.antiAfkEnabled,
 		dynamicStoneSwap = self.dynamicStoneSwap,
 		uiTheme = self.uiTheme,
+		windTheme = self.windTheme,
 		modules = {},
 	}
 	for name, mod in pairs(self.modules) do
@@ -740,6 +742,9 @@ function Orchestrator:importConfig(data)
 	end
 	if type(data.uiTheme) == "string" then
 		self.uiTheme = data.uiTheme
+	end
+	if type(data.windTheme) == "string" then
+		self.windTheme = data.windTheme
 	end
 	if type(data.modules) == "table" then
 		for name, cfg in pairs(data.modules) do
