@@ -377,6 +377,19 @@ function Orchestrator:decideGoal()
 	local power = self:getPower()
 
 	-- Priority 2: If Power reaches Recommended Power of the next un-obliterated planet (or already damaging it with >= 80% rec), obliterate it!
+	local function isPlanetRegrowing(pid)
+		local planets = workspace:FindFirstChild("Planets")
+		local pObj = planets and planets:FindFirstChild(pid)
+		if not pObj then
+			return false
+		end
+		if pObj:GetAttribute("Obliterated") == true then
+			return true
+		end
+		local regrowAt = tonumber(pObj:GetAttribute("RegrowAt")) or 0
+		return regrowAt > workspace:GetServerTimeNow()
+	end
+
 	if nextUnoblit then
 		local recNext = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
 		local planets = workspace:FindFirstChild("Planets")
@@ -390,20 +403,28 @@ function Orchestrator:decideGoal()
 			end
 		end
 		if power >= recNext or midKill then
+			if isPlanetRegrowing(nextUnoblit.Id) then
+				self.currentGoalLabel = "รอดาว " .. tostring(nextUnoblit.Name or nextUnoblit.Id) .. " เกิด → ซ้อมหมัดรอ!"
+				return "Train", nil
+			end
 			self.currentGoalLabel = string.format("ตีปลดดาว %s (Power ถึง %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(recNext))
 			return "PushPlanet", nextUnoblit
 		end
 	end
 
-	-- Priority 3: ONLY farm Ore for next Bag if Ore is already >= 45% of next Bag cost (within quick reach, never trapping you on a future-galaxy Bag!)
+	-- Priority 3: ONLY farm Ore for next Bag if AUTO_BAG_ORE is ON and Ore is already >= 80% of next Bag cost
 	local tc = Utils.getShared("TrainConfig")
 	local bars = tc and tc.Bars
 	local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
 	local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
 	local ore = self:getOre()
-	if nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and ore >= (nextBar.Cost * 0.45) and bestByPower then
+	if combatMod.config.AUTO_BAG_ORE and nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and ore >= (nextBar.Cost * 0.80) and bestByPower then
 		local recFarm = recMap and tonumber(recMap[bestByPower.Id]) or 0
 		if power >= recFarm then
+			if isPlanetRegrowing(bestByPower.Id) then
+				self.currentGoalLabel = "รอดาว " .. tostring(bestByPower.Name or bestByPower.Id) .. " เกิด → ซ้อมหมัดรอ!"
+				return "Train", nil
+			end
 			self.currentGoalLabel = string.format("ตี %s ปิดยอด Bag #%d (%.0f%%)", tostring(bestByPower.Name or bestByPower.Id), curTier + 1, (ore / nextBar.Cost) * 100)
 			return "OreForBag", bestByPower
 		end
@@ -556,6 +577,7 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.TRAVEL_MODE = "Push"
 			mCombat.config.AUTO_SKILLS = true
 			mCombat.config.AUTO_MASTERY_FARM = true
+			mCombat.config.AUTO_BAG_ORE = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = false
 			mCombat.config.SMART_GOAL = true
@@ -593,6 +615,7 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.TRAVEL_MODE = "Push"
 			mCombat.config.AUTO_SKILLS = true
 			mCombat.config.AUTO_MASTERY_FARM = true
+			mCombat.config.AUTO_BAG_ORE = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = true
 			mCombat.config.SMART_GOAL = true
@@ -631,6 +654,7 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.TRAVEL_MODE = "Farm"
 			mCombat.config.AUTO_SKILLS = true
 			mCombat.config.AUTO_MASTERY_FARM = true
+			mCombat.config.AUTO_BAG_ORE = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = true
 			mCombat.config.SMART_GOAL = true

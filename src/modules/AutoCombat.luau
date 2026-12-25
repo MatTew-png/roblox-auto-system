@@ -24,6 +24,7 @@ local DEFAULT_CONFIG = {
 	TRAVEL_MODE = "Push",
 	AUTO_SKILLS = true,
 	AUTO_MASTERY_FARM = true,
+	AUTO_BAG_ORE = true,
 	AUTO_DASH_PUNCH = true,
 	AUTO_ARTILLERY = true,
 	SMART_GOAL = true,
@@ -785,13 +786,16 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 
 	local r4 = make("Frame", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r4)
-	local goalBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.64, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
+	local goalBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, goalBtn)
-	local returnBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.36, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยาน", TextSize = 11, TextColor3 = palette.TextMain }, r4)
+	local bagOreBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, bagOreBtn)
+
+	local returnBtn = make("TextButton", { LayoutOrder = 7, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยานตอนนี้", TextSize = 11, TextColor3 = palette.TextMain }, page)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, returnBtn)
 
 	make("TextLabel", {
-		LayoutOrder = 7,
+		LayoutOrder = 8,
 		Size = UDim2.new(1, 0, 0, 36),
 		BackgroundTransparency = 1,
 		TextWrapped = true,
@@ -834,6 +838,10 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		self.config.SMART_GOAL = not self.config.SMART_GOAL
 		onStateChanged()
 	end))
+	table.insert(self.connections, bagOreBtn.Activated:Connect(function()
+		self.config.AUTO_BAG_ORE = not self.config.AUTO_BAG_ORE
+		onStateChanged()
+	end))
 	table.insert(self.connections, returnBtn.Activated:Connect(function()
 		Utils.returnToMyShip()
 	end))
@@ -874,7 +882,10 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		artBtn.Text = self.config.AUTO_ARTILLERY and "ปืนใหญ่/Turret: เปิด" or "ปืนใหญ่/Turret: ปิด"
 
 		goalBtn.BackgroundColor3 = self.config.SMART_GOAL and palette.AccentDim or palette.BtnAlt
-		goalBtn.Text = self.config.SMART_GOAL and "แยกซ้อม/ตีดาวตามเป้า: เปิด" or "ตีดาวอย่างเดียว (บังคับ)"
+		goalBtn.Text = self.config.SMART_GOAL and "แยกซ้อม/ตีดาว: เปิด" or "ตีดาวอย่างเดียว"
+
+		bagOreBtn.BackgroundColor3 = self.config.AUTO_BAG_ORE and palette.AccentDim or palette.BtnAlt
+		bagOreBtn.Text = self.config.AUTO_BAG_ORE and "ปิดยอด Bag ≥80%: เปิด" or "ปิดยอด Bag: ปิด"
 	end
 end
 

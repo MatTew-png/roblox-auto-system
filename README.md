@@ -4,10 +4,10 @@ Modular Luau automation suite and standalone single-file bundle (`dist/RobloxAut
 
 ---
 
-## 🚀 Quick Run (Standalone Loadstring)
+## 🚀 Quick Run (Permanent Single-Line Loadstring)
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/MatTew-png/roblox-auto-system/main/dist/RobloxAutoHub.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/MatTew-png/roblox-auto-system/main/dist/RobloxAutoHub.lua?t=" .. os.time()))()
 ```
 
 - **Toggle UI:** Press **`F6`**, click the floating **`⚡ Auto Hub v3`** pill (top-right, left of Settings gear), or click **`⚡ Auto Hub v3`** directly inside the game's Settings header.

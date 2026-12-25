@@ -1179,6 +1179,19 @@ __MODULES["core.Orchestrator"] = function()
 		local power = self:getPower()
 
 		-- Priority 2: If Power reaches Recommended Power of the next un-obliterated planet (or already damaging it with >= 80% rec), obliterate it!
+		local function isPlanetRegrowing(pid)
+			local planets = workspace:FindFirstChild("Planets")
+			local pObj = planets and planets:FindFirstChild(pid)
+			if not pObj then
+				return false
+			end
+			if pObj:GetAttribute("Obliterated") == true then
+				return true
+			end
+			local regrowAt = tonumber(pObj:GetAttribute("RegrowAt")) or 0
+			return regrowAt > workspace:GetServerTimeNow()
+		end
+
 		if nextUnoblit then
 			local recNext = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
 			local planets = workspace:FindFirstChild("Planets")
@@ -1192,20 +1205,28 @@ __MODULES["core.Orchestrator"] = function()
 				end
 			end
 			if power >= recNext or midKill then
+				if isPlanetRegrowing(nextUnoblit.Id) then
+					self.currentGoalLabel = "รอดาว " .. tostring(nextUnoblit.Name or nextUnoblit.Id) .. " เกิด → ซ้อมหมัดรอ!"
+					return "Train", nil
+				end
 				self.currentGoalLabel = string.format("ตีปลดดาว %s (Power ถึง %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(recNext))
 				return "PushPlanet", nextUnoblit
 			end
 		end
 
-		-- Priority 3: ONLY farm Ore for next Bag if Ore is already >= 45% of next Bag cost (within quick reach, never trapping you on a future-galaxy Bag!)
+		-- Priority 3: ONLY farm Ore for next Bag if AUTO_BAG_ORE is ON and Ore is already >= 80% of next Bag cost
 		local tc = Utils.getShared("TrainConfig")
 		local bars = tc and tc.Bars
 		local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
 		local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
 		local ore = self:getOre()
-		if nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and ore >= (nextBar.Cost * 0.45) and bestByPower then
+		if combatMod.config.AUTO_BAG_ORE and nextBar and type(nextBar.Cost) == "number" and ore < nextBar.Cost and ore >= (nextBar.Cost * 0.80) and bestByPower then
 			local recFarm = recMap and tonumber(recMap[bestByPower.Id]) or 0
 			if power >= recFarm then
+				if isPlanetRegrowing(bestByPower.Id) then
+					self.currentGoalLabel = "รอดาว " .. tostring(bestByPower.Name or bestByPower.Id) .. " เกิด → ซ้อมหมัดรอ!"
+					return "Train", nil
+				end
 				self.currentGoalLabel = string.format("ตี %s ปิดยอด Bag #%d (%.0f%%)", tostring(bestByPower.Name or bestByPower.Id), curTier + 1, (ore / nextBar.Cost) * 100)
 				return "OreForBag", bestByPower
 			end
@@ -1358,6 +1379,7 @@ __MODULES["core.Orchestrator"] = function()
 				mCombat.config.TRAVEL_MODE = "Push"
 				mCombat.config.AUTO_SKILLS = true
 				mCombat.config.AUTO_MASTERY_FARM = true
+				mCombat.config.AUTO_BAG_ORE = true
 				mCombat.config.AUTO_DASH_PUNCH = true
 				mCombat.config.AUTO_ARTILLERY = false
 				mCombat.config.SMART_GOAL = true
@@ -1395,6 +1417,7 @@ __MODULES["core.Orchestrator"] = function()
 				mCombat.config.TRAVEL_MODE = "Push"
 				mCombat.config.AUTO_SKILLS = true
 				mCombat.config.AUTO_MASTERY_FARM = true
+				mCombat.config.AUTO_BAG_ORE = true
 				mCombat.config.AUTO_DASH_PUNCH = true
 				mCombat.config.AUTO_ARTILLERY = true
 				mCombat.config.SMART_GOAL = true
@@ -1433,6 +1456,7 @@ __MODULES["core.Orchestrator"] = function()
 				mCombat.config.TRAVEL_MODE = "Farm"
 				mCombat.config.AUTO_SKILLS = true
 				mCombat.config.AUTO_MASTERY_FARM = true
+				mCombat.config.AUTO_BAG_ORE = true
 				mCombat.config.AUTO_DASH_PUNCH = true
 				mCombat.config.AUTO_ARTILLERY = true
 				mCombat.config.SMART_GOAL = true
@@ -2341,6 +2365,7 @@ __MODULES["modules.AutoCombat"] = function()
 		TRAVEL_MODE = "Push",
 		AUTO_SKILLS = true,
 		AUTO_MASTERY_FARM = true,
+		AUTO_BAG_ORE = true,
 		AUTO_DASH_PUNCH = true,
 		AUTO_ARTILLERY = true,
 		SMART_GOAL = true,
@@ -3102,13 +3127,16 @@ __MODULES["modules.AutoCombat"] = function()
 
 		local r4 = make("Frame", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
 		make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r4)
-		local goalBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.64, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
+		local goalBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
 		make("UICorner", { CornerRadius = UDim.new(0, 6) }, goalBtn)
-		local returnBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.36, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยาน", TextSize = 11, TextColor3 = palette.TextMain }, r4)
+		local bagOreBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, bagOreBtn)
+
+		local returnBtn = make("TextButton", { LayoutOrder = 7, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยานตอนนี้", TextSize = 11, TextColor3 = palette.TextMain }, page)
 		make("UICorner", { CornerRadius = UDim.new(0, 6) }, returnBtn)
 
 		make("TextLabel", {
-			LayoutOrder = 7,
+			LayoutOrder = 8,
 			Size = UDim2.new(1, 0, 0, 36),
 			BackgroundTransparency = 1,
 			TextWrapped = true,
@@ -3151,6 +3179,10 @@ __MODULES["modules.AutoCombat"] = function()
 			self.config.SMART_GOAL = not self.config.SMART_GOAL
 			onStateChanged()
 		end))
+		table.insert(self.connections, bagOreBtn.Activated:Connect(function()
+			self.config.AUTO_BAG_ORE = not self.config.AUTO_BAG_ORE
+			onStateChanged()
+		end))
 		table.insert(self.connections, returnBtn.Activated:Connect(function()
 			Utils.returnToMyShip()
 		end))
@@ -3191,7 +3223,10 @@ __MODULES["modules.AutoCombat"] = function()
 			artBtn.Text = self.config.AUTO_ARTILLERY and "ปืนใหญ่/Turret: เปิด" or "ปืนใหญ่/Turret: ปิด"
 
 			goalBtn.BackgroundColor3 = self.config.SMART_GOAL and palette.AccentDim or palette.BtnAlt
-			goalBtn.Text = self.config.SMART_GOAL and "แยกซ้อม/ตีดาวตามเป้า: เปิด" or "ตีดาวอย่างเดียว (บังคับ)"
+			goalBtn.Text = self.config.SMART_GOAL and "แยกซ้อม/ตีดาว: เปิด" or "ตีดาวอย่างเดียว"
+
+			bagOreBtn.BackgroundColor3 = self.config.AUTO_BAG_ORE and palette.AccentDim or palette.BtnAlt
+			bagOreBtn.Text = self.config.AUTO_BAG_ORE and "ปิดยอด Bag ≥80%: เปิด" or "ปิดยอด Bag: ปิด"
 		end
 	end
 
@@ -5977,7 +6012,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v3.6] Starting Destroy Planets Auto Hub...")
+print("[AutoHub v3.7] Starting Destroy Planets Auto Hub...")
 
 local Utils = __require("core.Utils")
 local Orchestrator = __require("core.Orchestrator")
@@ -6019,7 +6054,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.6",
+	title = "Auto Hub v3.7",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -6093,11 +6128,11 @@ autoRoll:start()
 autoRankUp:start()
 hub:refresh()
 
-print("[AutoHub v3.6] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
+print("[AutoHub v3.7] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "⚡ Auto Hub v3.6",
-		Text = "โหลดสำเร็จ! แก้ลอจิกซ้อมหมัด→RankUp→ตีดาว + ล็อกดาวไม่ให้วาร์ปมั่ว",
+		Title = "⚡ Auto Hub v3.7",
+		Text = "โหลดสำเร็จ! ปิดยอด Bag ≥80% + แวบซ้อมหมัดระหว่างรอดาวเกิดใหม่",
 		Duration = 4,
 	})
 end)
