@@ -6982,6 +6982,8 @@ __MODULES["modules.AutoEvents"] = function()
 
 	function AutoEvents:stepLoop()
 		self:tryOpenRaidChest()
+		self:ensureTreeFxListener()
+		self:ensureInfiniteFxListener()
 
 		if not self.config.AUTO_RAID and not self.config.AUTO_CANDY and not self.config.AUTO_TREE and not self.config.AUTO_INFINITE then
 			self.orch:release("Infinite")
@@ -7015,6 +7017,10 @@ __MODULES["modules.AutoEvents"] = function()
 					pcall(function()
 						act:FireServer("Toggle")
 					end)
+				end
+				local waitStart = os.clock()
+				while LocalPlayer:GetAttribute("TreeIn") == true and (os.clock() - waitStart) < 1.5 do
+					task.wait(0.1)
 				end
 			end
 			table.clear(self.treeLights)
@@ -7495,6 +7501,8 @@ __MODULES["modules.AutoEvents"] = function()
 			return
 		end
 		self.running = true
+		self:ensureTreeFxListener()
+		self:ensureInfiniteFxListener()
 		self.loopThread = task.spawn(function()
 			while self.running do
 				local ok, err = pcall(function()
