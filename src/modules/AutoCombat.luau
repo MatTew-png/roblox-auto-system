@@ -689,11 +689,19 @@ function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 				return
 			end
 			local freshHit = self:raycastPlanetRock(pCenter, pRadius or 40, false) or fallbackHit
-			-- 4th arg MUST be DashPunchConfig.StrikeTime(tier) (0.20 for Tier 2, 0.16 for Tier 1), NOT a Vector3!
+			-- v2 DashPunchClient protocol: 4th arg = StrikeTime (0.20 for Tier 2), 5th arg = Way unit vector!
+			local _, _, curHrp = Utils.getCharParts()
+			local wayVec = Vector3.new(0, 0, -1)
+			if curHrp then
+				local d = freshHit - curHrp.Position
+				if d.Magnitude > 0.1 then
+					wayVec = d.Unit
+				end
+			end
 			local dpCfg = Utils.getShared("DashPunchConfig")
 			local strikeTime = (dpCfg and type(dpCfg.Strike2) == "number") and dpCfg.Strike2 or 0.20
 			pcall(function()
-				dp2:FireServer("Hit", targetPid, freshHit, strikeTime)
+				dp2:FireServer("Hit", targetPid, freshHit, strikeTime, wayVec)
 			end)
 		end)
 	end

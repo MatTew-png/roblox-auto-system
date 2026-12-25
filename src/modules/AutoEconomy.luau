@@ -24,7 +24,7 @@ local DEFAULT_CONFIG = {
 }
 
 local UPGRADE_PRIORITY = {
-	"Flight1", "Run1", "Finder1", "Finder2",
+	"Flight1", "Run1", "Finder1", "Finder2", "Finder3",
 	"Attack1", "Attack2", "Attack3", "Attack4", "Attack5",
 	"Crit1", "Crit2", "Crit3", "Crit4", "Crit5",
 	"Echo1", "Echo2", "Echo3",
@@ -32,17 +32,19 @@ local UPGRADE_PRIORITY = {
 	"Reach1", "Reach2", "Reach3",
 	"Raid1", "Raid2", "Dash1", "Dash2",
 	"Flight2", "Flight3", "Run2", "Run3",
-	"Attack6", "Attack7", "Attack8",
-	"Echo4", "Echo5",
-	"Cooldown4", "Cooldown5",
+	"Attack6", "Attack7", "Attack8", "Attack9", "Attack10",
+	"Crit6", "Crit7",
+	"Echo4", "Echo5", "Echo6", "Echo7",
+	"Cooldown4", "Cooldown5", "Cooldown6",
+	"Dash3", "Raid3", "Raid4",
 	"Reach4", "Reach5", "Flight4", "Flight5",
 	"Cannon1", "Cannon2", "Cannon3", "Cannon4",
 	"Shells1", "Shells2", "Shells3",
 	"W_Fist", "W_Shrine", "W_Quake", "W_Arsenal", "W_Light",
 	"W_StrikeShip", "W_Summoner", "W_Gravity", "W_Wukong", "W_Phoenix", "W_Titan",
-	"Mastery1", "Mastery2", "Mastery3",
+	"Mastery1", "Mastery2", "Mastery3", "Mastery4", "Mastery5", "Mastery6",
 	"W_GalaxyImpact", "W_ShakeTheWorld", "W_StealthBomber",
-	"W_HeavenlySage", "W_WorldEater", "W_Gojo", "W_Sukuna",
+	"W_HeavenlySage", "W_WorldEater", "W_Gojo", "W_Sukuna", "W_Genesis",
 }
 
 function AutoEconomy.new(orchestrator, overrides)

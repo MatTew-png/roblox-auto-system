@@ -308,7 +308,7 @@ end
 function Orchestrator:getPlanetProgress()
 	local pc = Utils.getShared("PlanetConfig")
 	if not pc or type(pc.Planets) ~= "table" then
-		return 0, 61, nil, nil, nil, 1
+		return 0, 76, nil, nil, nil, 1
 	end
 	local cleared = 0
 	local total = #pc.Planets

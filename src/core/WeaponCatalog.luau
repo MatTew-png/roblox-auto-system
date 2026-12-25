@@ -1,6 +1,6 @@
 --[[
-	WeaponCatalog v3.5 — Complete Built-in Weapon & Ability Catalog (Zero `require` Dependency!)
-	Extracted directly from ReplicatedStorage.Shared.WeaponConfig + WorldEaterConfig + GojoConfig + SukunaConfig + GodzillaConfig.
+	WeaponCatalog v5.0 — Complete Built-in 23-Weapon & Ability Catalog (v2 Update Ready!)
+	Extracted directly from ReplicatedStorage.Shared.WeaponConfig + WorldEaterConfig + GojoConfig + SukunaConfig + GodzillaConfig + GenesisConfig + KrampusBeastConfig.
 	Guarantees 100% accurate skill casting & Mastery detection even on executors where `require(ReplicatedStorage.Shared.WeaponConfig)` fails!
 ]]
 
@@ -19,23 +19,19 @@ WeaponCatalog.RARITY_ORDER = {
 }
 
 WeaponCatalog.MASTERY_GOALS = {
-	Rare = { 20, 30, 45, 60 },
-	Epic = { 20, 30, 45, 60 },
-	Legendary = { 20, 30, 45, 60 },
-	Mythic = { 30, 45, 60 },
-	Celestial = { 45, 60 },
-	Planetary = { 60 },
-	Divine = { 60 },
-	Transcendent = { 60 },
+	Rare = { 11, 17, 25, 34 },
+	Epic = { 11, 17, 25, 34 },
+	Legendary = { 11, 17, 25, 34 },
+	Mythic = { 17, 25, 34 },
+	Celestial = { 25, 34 },
+	Planetary = { 34 },
+	Divine = { 34 },
+	Transcendent = { 34 },
 }
 
-WeaponCatalog.MASTERY_START = {
-	Planetary = 2,
-	Divine = 2,
-	Transcendent = 4,
-}
+WeaponCatalog.MASTERY_START = {}
 
--- Complete 21-weapon ability catalog (exact IDs, Levels, Cooldowns, Kinds, Tilt, Channel, ReadyAttribute)
+-- Complete 23-weapon ability catalog (exact IDs, Levels, Cooldowns, Kinds, Tilt, Channel, ReadyAttribute)
 WeaponCatalog.ById = {
 	Shrine = {
 		Id = "Shrine", Rarity = "Rare", Punches = false,
@@ -224,12 +220,34 @@ WeaponCatalog.ById = {
 		},
 	},
 	Godzilla = {
-		Id = "Godzilla", Rarity = "Transcendent", Punches = false,
+		Id = "Godzilla", Rarity = "Divine", Punches = false,
 		Abilities = {
 			{ Id = "ClawCombo", Level = 1, Cooldown = 0.45, Kind = "ClawPit" },
 			{ Id = "AtomicBreath", Level = 2, Cooldown = 13, Kind = "Ray" },
 			{ Id = "KingsRoar", Level = 3, Cooldown = 20, Kind = "RoarFan" },
 			{ Id = "DorsalCrossfire", Level = 4, Cooldown = 45, Kind = "DorsalGrid" },
+		},
+	},
+	Genesis = {
+		Id = "Genesis", Rarity = "Transcendent", Punches = false,
+		Abilities = {
+			{ Id = "StandRush", Level = 1, Cooldown = 0.35, Kind = "Volley" },
+			{ Id = "LightspeedCut", Level = 2, Cooldown = 16, Kind = "Sigil" },
+			{ Id = "KnifeRain", Level = 3, Cooldown = 20, Kind = "Sigil" },
+			{ Id = "Midnight", Level = 4, Cooldown = 24, Kind = "Sigil" },
+			{ Id = "EndlessDays", Level = 5, Cooldown = 40, Kind = "Arc" },
+			{ Id = "UniverseReset", Level = 6, Cooldown = 120, Kind = "Storm" },
+		},
+	},
+	KrampusBeast = {
+		Id = "KrampusBeast", Rarity = "Transcendent", Punches = false,
+		Abilities = {
+			{ Id = "KrampusMaul", Level = 1, Cooldown = 0.45, Kind = "Maul" },
+			{ Id = "ChainHaul", Level = 2, Cooldown = 13, Kind = "Trench" },
+			{ Id = "IceSpines", Level = 3, Cooldown = 18, Kind = "Spines" },
+			{ Id = "CrushingChains", Level = 4, Cooldown = 24, Kind = "Bind" },
+			{ Id = "WreckingBall", Level = 5, Cooldown = 40, Kind = "Flail" },
+			{ Id = "DeadOfWinter", Level = 6, Cooldown = 120, Kind = "Crater" },
 		},
 	},
 	Sukuna = {
