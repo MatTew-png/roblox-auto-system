@@ -1,6 +1,5 @@
---!strict
 --[[
-	Dashboard Module — Master Autopilot Switch, Stage Presets (Early/Mid/Endgame), Live Telemetry & Config Save/Load
+	Dashboard Module v3.1 — Master Autopilot Switch, Stage Presets (Early/Mid/Endgame), Live Telemetry & Config Save/Load
 ]]
 
 local Utils = require(script.Parent.Parent.core.Utils)
@@ -8,23 +7,22 @@ local Utils = require(script.Parent.Parent.core.Utils)
 local Dashboard = {}
 Dashboard.__index = Dashboard
 
-function Dashboard.new(orchestrator: any, economyModule: any?)
+function Dashboard.new(orchestrator, economyModule)
 	return setmetatable({
 		orch = orchestrator,
 		economy = economyModule,
 		toastText = "พร้อมทำงาน — เลือก Preset หรือเปิด Full Autopilot ได้เลย",
-		connections = {} :: { RBXScriptConnection },
+		connections = {},
 	}, Dashboard)
 end
 
-function Dashboard:isEnabled(): boolean
+function Dashboard:isEnabled()
 	return self.orch.autopilotEnabled == true
 end
 
-function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
+function Dashboard:mountTab(page, palette, onStateChanged)
 	local make = Utils.make
 
-	-- 1. Live Progression Telemetry Card
 	local card = make("Frame", {
 		LayoutOrder = 1,
 		Size = UDim2.new(1, 0, 0, 86),
@@ -82,7 +80,6 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	}, card)
 
-	-- 2. Master Full Autopilot Button
 	local autoBtn = make("TextButton", {
 		LayoutOrder = 2,
 		Size = UDim2.new(1, 0, 0, 40),
@@ -95,7 +92,6 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 	make("UICorner", { CornerRadius = UDim.new(0, 8) }, autoBtn)
 	local autoStroke = make("UIStroke", { Color = palette.Stroke, Thickness = 1.4 }, autoBtn)
 
-	-- 3. Stage Presets Header + 3 Preset Buttons
 	make("TextLabel", {
 		LayoutOrder = 3,
 		Size = UDim2.new(1, 0, 0, 16),
@@ -118,8 +114,8 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, presetRow)
 
-	local presetBtns: { [string]: TextButton } = {}
-	local presets: { { id: "Early" | "Mid" | "Endgame", label: string } } = {
+	local presetBtns = {}
+	local presets = {
 		{ id = "Early", label = "🌱 Early (G1-2)" },
 		{ id = "Mid", label = "🚀 Mid (G3-7)" },
 		{ id = "Endgame", label = "👑 Endgame (G8+)" },
@@ -135,7 +131,7 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 			Text = p.label,
 			TextSize = 11,
 			TextColor3 = palette.TextMain,
-		}, presetRow) :: TextButton
+		}, presetRow)
 		make("UICorner", { CornerRadius = UDim.new(0, 7) }, b)
 		presetBtns[p.id] = b
 		table.insert(self.connections, b.Activated:Connect(function()
@@ -146,7 +142,6 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 		end))
 	end
 
-	-- 4. QoL Switches Row (Anti-AFK + Dynamic Stone Swap)
 	local qolRow = make("Frame", {
 		LayoutOrder = 5,
 		Size = UDim2.new(1, 0, 0, 30),
@@ -180,7 +175,6 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 	}, qolRow)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, stoneBtn)
 
-	-- 5. Quick Actions Row (Redeem Codes + Save + Load)
 	local actRow = make("Frame", {
 		LayoutOrder = 6,
 		Size = UDim2.new(1, 0, 0, 30),
@@ -241,9 +235,11 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 
 	table.insert(self.connections, autoBtn.Activated:Connect(function()
 		self.orch:setAutopilot(not self.orch.autopilotEnabled)
-		self.toastText = if self.orch.autopilotEnabled
-			then ("Full Autopilot เปิดแล้ว (Preset: " .. self.orch.activePreset .. ")")
-			else "ปิด Full Autopilot ทั้งหมดแล้ว"
+		if self.orch.autopilotEnabled then
+			self.toastText = "Full Autopilot เปิดแล้ว (Preset: " .. self.orch.activePreset .. ")"
+		else
+			self.toastText = "ปิด Full Autopilot ทั้งหมดแล้ว"
+		end
 		onStateChanged()
 	end))
 
@@ -271,7 +267,7 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 
 	table.insert(self.connections, saveBtn.Activated:Connect(function()
 		local ok = Utils.saveConfig(self.orch:exportConfig())
-		self.toastText = if ok then "บันทึก Config ลงไฟล์สำเร็จ ✓" else "Executor ไม่รองรับ writefile"
+		self.toastText = ok and "บันทึก Config ลงไฟล์สำเร็จ ✓" or "Executor ไม่รองรับ writefile"
 		onStateChanged()
 	end))
 
@@ -315,14 +311,14 @@ function Dashboard:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 		end
 
 		for id, b in pairs(presetBtns) do
-			b.BackgroundColor3 = if self.orch.activePreset == id then palette.AccentDim else palette.BtnAlt
+			b.BackgroundColor3 = (self.orch.activePreset == id) and palette.AccentDim or palette.BtnAlt
 		end
 
-		afkBtn.BackgroundColor3 = if self.orch.antiAfkEnabled then palette.AccentDim else palette.BtnAlt
-		afkBtn.Text = if self.orch.antiAfkEnabled then "Anti-AFK: เปิด" else "Anti-AFK: ปิด"
+		afkBtn.BackgroundColor3 = self.orch.antiAfkEnabled and palette.AccentDim or palette.BtnAlt
+		afkBtn.Text = self.orch.antiAfkEnabled and "Anti-AFK: เปิด" or "Anti-AFK: ปิด"
 
-		stoneBtn.BackgroundColor3 = if self.orch.dynamicStoneSwap then palette.AccentDim else palette.BtnAlt
-		stoneBtn.Text = if self.orch.dynamicStoneSwap then "สลับ Stone อัตโนมัติ: เปิด" else "สลับ Stone: ปิด"
+		stoneBtn.BackgroundColor3 = self.orch.dynamicStoneSwap and palette.AccentDim or palette.BtnAlt
+		stoneBtn.Text = self.orch.dynamicStoneSwap and "สลับ Stone อัตโนมัติ: เปิด" or "สลับ Stone: ปิด"
 	end
 end
 

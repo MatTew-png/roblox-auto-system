@@ -1,9 +1,7 @@
---!strict
 --[[
-	AutoRankUp Module v3.0 (Destroy Planets for Powers)
+	AutoRankUp Module v3.1 — Executor-Safe & Non-Blocking (Destroy Planets for Powers)
 	- Monitors LocalPlayer.Stats.Power vs RebirthConfig.Next(rank)
-	- Invokes Remotes.RebirthAction:InvokeServer("Rebirth") immediately on threshold
-	- Non-blocking background service (works seamlessly with Train / Combat / Events)
+	- Invokes Remotes.RebirthAction("Rebirth") immediately on threshold
 ]]
 
 local Utils = require(script.Parent.Parent.core.Utils)
@@ -11,44 +9,37 @@ local Utils = require(script.Parent.Parent.core.Utils)
 local AutoRankUp = {}
 AutoRankUp.__index = AutoRankUp
 
-export type Config = {
-	ENABLED: boolean,
-	CHECK_INTERVAL: number,
-	DEBOUNCE_SEC: number,
-}
-
-local DEFAULT_CONFIG: Config = {
+local DEFAULT_CONFIG = {
 	ENABLED = false,
 	CHECK_INTERVAL = 0.6,
 	DEBOUNCE_SEC = 1.5,
 }
 
-function AutoRankUp.new(orchestrator: any, overrides: { [string]: any }?)
-	local cfg = table.clone(DEFAULT_CONFIG) :: any
+function AutoRankUp.new(orchestrator, overrides)
+	local cfg = {}
+	for k, v in pairs(DEFAULT_CONFIG) do
+		cfg[k] = v
+	end
 	if overrides then
 		for k, v in pairs(overrides) do
 			cfg[k] = v
 		end
 	end
 
-	local self = setmetatable({
+	return setmetatable({
 		orch = orchestrator,
-		config = cfg :: Config,
-		rebirthConfig = Utils.getShared("RebirthConfig", 5),
-		rebirthAction = Utils.getRemote("RebirthAction", 3) :: RemoteFunction?,
+		config = cfg,
 		lastAttemptAt = 0,
 		busy = false,
 		statusText = "ปิดอยู่",
 		running = false,
-		connections = {} :: { RBXScriptConnection },
-		loopThread = nil :: thread?,
-		onChangeCallback = nil :: (() -> ())?,
+		connections = {},
+		loopThread = nil,
+		onChangeCallback = nil,
 	}, AutoRankUp)
-
-	return self
 end
 
-function AutoRankUp:setStatus(text: string)
+function AutoRankUp:setStatus(text)
 	if self.statusText ~= text then
 		self.statusText = text
 		if self.onChangeCallback then
@@ -57,17 +48,17 @@ function AutoRankUp:setStatus(text: string)
 	end
 end
 
-function AutoRankUp:getRankInfo(): (number, number?, number, number, string)
-	local rc = self.rebirthConfig
+function AutoRankUp:getRankInfo()
+	local rc = Utils.getShared("RebirthConfig")
 	local rank = self.orch:getRank()
-	local nextReq = if rc and rc.Next then rc.Next(rank) else nil
-	local mult = if rc and rc.Multiplier then rc.Multiplier(rank) else 1
-	local nextMult = if rc and rc.Multiplier then rc.Multiplier(rank + 1) else mult
-	local rankName = if rc and rc.RankName then tostring(rc.RankName(rank)) else ("Rank " .. tostring(rank))
+	local nextReq = (rc and rc.Next) and rc.Next(rank) or nil
+	local mult = (rc and rc.Multiplier) and rc.Multiplier(rank) or 1
+	local nextMult = (rc and rc.Multiplier) and rc.Multiplier(rank + 1) or mult
+	local rankName = (rc and rc.RankName) and tostring(rc.RankName(rank)) or ("Rank " .. tostring(rank))
 	return rank, nextReq, mult, nextMult, rankName
 end
 
-function AutoRankUp:tryRankUp(force: boolean?): boolean
+function AutoRankUp:tryRankUp(force)
 	if self.busy then
 		return false
 	end
@@ -90,7 +81,8 @@ function AutoRankUp:tryRankUp(force: boolean?): boolean
 		return false
 	end
 
-	if not self.rebirthAction then
+	local rebirthAction = Utils.getRemote("RebirthAction")
+	if not rebirthAction then
 		self:setStatus("ไม่พบ RebirthAction Remote")
 		return false
 	end
@@ -99,7 +91,7 @@ function AutoRankUp:tryRankUp(force: boolean?): boolean
 	self.lastAttemptAt = now
 	self:setStatus("กำลังเลื่อน Rank...")
 	local ok, res = pcall(function()
-		return (self.rebirthAction :: RemoteFunction):InvokeServer("Rebirth")
+		return rebirthAction:InvokeServer("Rebirth")
 	end)
 	self.busy = false
 
@@ -108,7 +100,7 @@ function AutoRankUp:tryRankUp(force: boolean?): boolean
 		return true
 	end
 
-	local reason = if ok and type(res) == "table" and res.Reason then tostring(res.Reason) else "รอสักครู่"
+	local reason = (ok and type(res) == "table" and res.Reason) and tostring(res.Reason) or "รอสักครู่"
 	self:setStatus("Rank Up: " .. reason)
 	return false
 end
@@ -137,7 +129,7 @@ function AutoRankUp:stepLoop()
 	task.wait(self.config.CHECK_INTERVAL)
 end
 
-function AutoRankUp:setEnabled(nextState: boolean)
+function AutoRankUp:setEnabled(nextState)
 	self.config.ENABLED = nextState
 	if not nextState then
 		self:setStatus("ปิดอยู่")
@@ -149,11 +141,11 @@ function AutoRankUp:setEnabled(nextState: boolean)
 	end
 end
 
-function AutoRankUp:isEnabled(): boolean
+function AutoRankUp:isEnabled()
 	return self.config.ENABLED
 end
 
-function AutoRankUp:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
+function AutoRankUp:mountTab(page, palette, onStateChanged)
 	self.onChangeCallback = onStateChanged
 	local make = Utils.make
 
@@ -266,7 +258,7 @@ function AutoRankUp:mountTab(page: ScrollingFrame, palette: any, onStateChanged:
 		if nextReq then
 			local ratio = math.clamp(power / math.max(1, nextReq), 0, 1)
 			barFill.Size = UDim2.fromScale(ratio, 1)
-			barFill.BackgroundColor3 = if ratio >= 1 then palette.Gold else palette.On
+			barFill.BackgroundColor3 = (ratio >= 1) and palette.Gold or palette.On
 			barText.Text = string.format("%s / %s (%.0f%%)", Utils.fmtNum(power), Utils.fmtNum(nextReq), ratio * 100)
 			rankLbl.Text = string.format("Rank %d · %s (x%.2f → x%.2f)", rank, rankName, mult, nextMult)
 		else
@@ -296,7 +288,13 @@ function AutoRankUp:start()
 	self.running = true
 	self.loopThread = task.spawn(function()
 		while self.running do
-			self:stepLoop()
+			local ok, err = pcall(function()
+				self:stepLoop()
+			end)
+			if not ok then
+				warn("[AutoRankUp] " .. tostring(err))
+				task.wait(1)
+			end
 		end
 	end)
 end

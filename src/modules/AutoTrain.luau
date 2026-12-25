@@ -1,11 +1,8 @@
---!strict
 --[[
-	AutoTrain Module v3.0 (Orchestrator-aware)
+	AutoTrain Module v3.1 — Executor-Safe & Non-Blocking (Orchestrator-aware)
 	- Walks to player's own ship PunchBag and fires Remotes.TrainStart cleanly
-	- Respects Orchestrator priority lock (yields to Raid, Candy Crash, Roll Collect, Combat)
 	- Auto-claims Remotes.TrainBoostOffer -> Remotes.TrainBoostClaim
 	- Auto Buy & Equip Best PunchBag via Remotes.BuyBar / Remotes.EquipBag using Stats.Ore
-	- Triggers Dynamic Stone Swap ("Power" / Heavy Stone) while training
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -18,51 +15,39 @@ local LocalPlayer = Players.LocalPlayer
 local AutoTrain = {}
 AutoTrain.__index = AutoTrain
 
-export type Config = {
-	ENABLED: boolean,
-	AUTO_CLAIM_BOOST: boolean,
-	AUTO_UPGRADE_BAG: boolean,
-	RETRY_INTERVAL: number,
-}
-
-local DEFAULT_CONFIG: Config = {
+local DEFAULT_CONFIG = {
 	ENABLED = false,
 	AUTO_CLAIM_BOOST = true,
 	AUTO_UPGRADE_BAG = true,
 	RETRY_INTERVAL = 1.5,
 }
 
-function AutoTrain.new(orchestrator: any, overrides: { [string]: any }?)
-	local cfg = table.clone(DEFAULT_CONFIG) :: any
+function AutoTrain.new(orchestrator, overrides)
+	local cfg = {}
+	for k, v in pairs(DEFAULT_CONFIG) do
+		cfg[k] = v
+	end
 	if overrides then
 		for k, v in pairs(overrides) do
 			cfg[k] = v
 		end
 	end
 
-	local self = setmetatable({
+	return setmetatable({
 		orch = orchestrator,
-		config = cfg :: Config,
-		trainConfig = Utils.getShared("TrainConfig", 5),
-		trainStart = Utils.getRemote("TrainStart", 3) :: RemoteEvent?,
-		trainStop = Utils.getRemote("TrainStop", 3) :: RemoteEvent?,
-		trainBoostOffer = Utils.getRemote("TrainBoostOffer", 2) :: RemoteEvent?,
-		trainBoostClaim = Utils.getRemote("TrainBoostClaim", 2) :: RemoteEvent?,
-		buyBar = Utils.getRemote("BuyBar", 2) :: RemoteFunction?,
-		equipBag = Utils.getRemote("EquipBag", 2) :: RemoteFunction?,
+		config = cfg,
 		lastStartAttempt = 0,
 		lastBagCheck = 0,
+		boostConnected = false,
 		statusText = "ปิดอยู่",
 		running = false,
-		connections = {} :: { RBXScriptConnection },
-		loopThread = nil :: thread?,
-		onChangeCallback = nil :: (() -> ())?,
+		connections = {},
+		loopThread = nil,
+		onChangeCallback = nil,
 	}, AutoTrain)
-
-	return self
 end
 
-function AutoTrain:setStatus(text: string)
+function AutoTrain:setStatus(text)
 	if self.statusText ~= text then
 		self.statusText = text
 		if self.onChangeCallback then
@@ -71,12 +56,12 @@ function AutoTrain:setStatus(text: string)
 	end
 end
 
-function AutoTrain:isTraining(): boolean
+function AutoTrain:isTraining()
 	return LocalPlayer:GetAttribute("TrainingBar") ~= nil
 end
 
-function AutoTrain:getOwnedBags(): { [number]: boolean }
-	local owned: { [number]: boolean } = { [1] = true }
+function AutoTrain:getOwnedBags()
+	local owned = { [1] = true }
 	for _, v in ipairs(Utils.decodeJsonList(LocalPlayer:GetAttribute("OwnedBags"))) do
 		if type(v) == "number" then
 			owned[v] = true
@@ -89,7 +74,7 @@ function AutoTrain:getOwnedBags(): { [number]: boolean }
 	return owned
 end
 
-function AutoTrain:getBoostRemaining(): number
+function AutoTrain:getBoostRemaining()
 	local untilTs = LocalPlayer:GetAttribute("TrainBoostUntil")
 	if typeof(untilTs) == "number" then
 		return math.max(0, untilTs - workspace:GetServerTimeNow())
@@ -97,7 +82,7 @@ function AutoTrain:getBoostRemaining(): number
 	return 0
 end
 
-function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
+function AutoTrain:findMyPunchBag()
 	local _, _, hrp = Utils.getCharParts()
 	local myUid = LocalPlayer.UserId
 	local myShip = Utils.getMyShip()
@@ -114,14 +99,14 @@ function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
 	end
 
 	local ships = workspace:FindFirstChild("Ships")
-	local bestBag: Model? = nil
-	local bestBase: BasePart? = nil
+	local bestBag = nil
+	local bestBase = nil
 	local bestDist = math.huge
 	for _, bag in ipairs(CollectionService:GetTagged("PunchBag")) do
 		if bag:IsA("Model") then
 			local onOtherShip = false
 			if ships and bag:IsDescendantOf(ships) then
-				local cur: Instance? = bag
+				local cur = bag
 				while cur and cur.Parent ~= ships do
 					cur = cur.Parent
 				end
@@ -132,7 +117,7 @@ function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
 			if not onOtherShip then
 				local base = bag:FindFirstChild("Base")
 				if base and base:IsA("BasePart") then
-					local d = if hrp then (base.Position - hrp.Position).Magnitude else 0
+					local d = hrp and (base.Position - hrp.Position).Magnitude or 0
 					if d < bestDist then
 						bestDist = d
 						bestBag = bag
@@ -146,17 +131,18 @@ function AutoTrain:findMyPunchBag(): (Model?, BasePart?)
 	return bestBag, bestBase
 end
 
-function AutoTrain:walkToBag(base: BasePart): boolean
+function AutoTrain:walkToBag(base)
 	local _, _, hrp = Utils.getCharParts()
 	if not hrp then
 		return false
 	end
 
 	local targetPos = base.Position
-	if self.trainConfig and self.trainConfig.PickStandPoint and self.trainConfig.StandCFrame then
+	local trainConfig = Utils.getShared("TrainConfig")
+	if trainConfig and trainConfig.PickStandPoint and trainConfig.StandCFrame then
 		local okStand, standCF = pcall(function()
-			local pt = self.trainConfig.PickStandPoint(base, hrp.Position, nil)
-			return self.trainConfig.StandCFrame(base, pt, hrp.Size.Y * 0.5)
+			local pt = trainConfig.PickStandPoint(base, hrp.Position, nil)
+			return trainConfig.StandCFrame(base, pt, hrp.Size.Y * 0.5)
 		end)
 		if okStand and typeof(standCF) == "CFrame" then
 			targetPos = standCF.Position
@@ -179,7 +165,8 @@ function AutoTrain:tryUpgradeBag()
 	end
 	self.lastBagCheck = now
 
-	local bars = self.trainConfig and self.trainConfig.Bars
+	local trainConfig = Utils.getShared("TrainConfig")
+	local bars = trainConfig and trainConfig.Bars
 	if type(bars) ~= "table" then
 		return
 	end
@@ -187,11 +174,13 @@ function AutoTrain:tryUpgradeBag()
 	local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
 	local owned = self:getOwnedBags()
 	local ore = self.orch:getOre()
+	local equipBag = Utils.getRemote("EquipBag")
+	local buyBar = Utils.getRemote("BuyBar")
 
 	for i = #bars, curTier + 1, -1 do
-		if owned[i] and self.equipBag then
+		if owned[i] and equipBag then
 			local ok, res = pcall(function()
-				return (self.equipBag :: RemoteFunction):InvokeServer(i)
+				return equipBag:InvokeServer(i)
 			end)
 			if ok and type(res) == "table" and res.Ok then
 				self:setStatus("สวมกระสอบ: " .. tostring(bars[i].Name))
@@ -202,9 +191,9 @@ function AutoTrain:tryUpgradeBag()
 
 	for i = #bars, curTier + 1, -1 do
 		local bar = bars[i]
-		if not owned[i] and type(bar.Cost) == "number" and ore >= bar.Cost and self.buyBar then
+		if not owned[i] and type(bar.Cost) == "number" and ore >= bar.Cost and buyBar then
 			local ok, res = pcall(function()
-				return (self.buyBar :: RemoteFunction):InvokeServer(i)
+				return buyBar:InvokeServer(i)
 			end)
 			if ok and type(res) == "table" and res.Ok then
 				self:setStatus("ซื้อกระสอบใหม่: " .. tostring(bar.Name))
@@ -215,15 +204,44 @@ function AutoTrain:tryUpgradeBag()
 end
 
 function AutoTrain:stopTrainingNow()
-	if self.trainStop then
+	local trainStop = Utils.getRemote("TrainStop")
+	if trainStop then
 		pcall(function()
-			(self.trainStop :: RemoteEvent):FireServer()
+			trainStop:FireServer()
 		end)
 	end
 end
 
+function AutoTrain:ensureBoostListener()
+	if self.boostConnected then
+		return
+	end
+	local offer = Utils.getRemote("TrainBoostOffer")
+	if offer and offer:IsA("RemoteEvent") then
+		self.boostConnected = true
+		table.insert(self.connections, offer.OnClientEvent:Connect(function(payload)
+			if not self.running or not self.config.AUTO_CLAIM_BOOST then
+				return
+			end
+			if type(payload) == "table" and payload.Id ~= nil then
+				task.delay(0.35 + math.random() * 0.30, function()
+					if self.running and self.config.AUTO_CLAIM_BOOST then
+						local claim = Utils.getRemote("TrainBoostClaim")
+						if claim then
+							pcall(function()
+								claim:FireServer(payload.Id)
+							end)
+						end
+					end
+				end)
+			end
+		end))
+	end
+end
+
 function AutoTrain:stepLoop()
-	-- Bag upgrade check can run whenever enabled even while yielding
+	self:ensureBoostListener()
+
 	if self.config.ENABLED then
 		self:tryUpgradeBag()
 	end
@@ -281,17 +299,18 @@ function AutoTrain:stepLoop()
 	end
 
 	local now = os.clock()
-	if self.trainStart and (now - self.lastStartAttempt) >= self.config.RETRY_INTERVAL then
+	local trainStart = Utils.getRemote("TrainStart")
+	if trainStart and (now - self.lastStartAttempt) >= self.config.RETRY_INTERVAL then
 		self.lastStartAttempt = now
 		self:setStatus("เริ่มซ้อมที่กระสอบ...")
 		pcall(function()
-			(self.trainStart :: RemoteEvent):FireServer(bag)
+			trainStart:FireServer(bag)
 		end)
 	end
 	task.wait(0.35)
 end
 
-function AutoTrain:setEnabled(nextState: boolean)
+function AutoTrain:setEnabled(nextState)
 	self.config.ENABLED = nextState
 	if not nextState then
 		self.orch:release("Train")
@@ -304,11 +323,11 @@ function AutoTrain:setEnabled(nextState: boolean)
 	end
 end
 
-function AutoTrain:isEnabled(): boolean
+function AutoTrain:isEnabled()
 	return self.config.ENABLED
 end
 
-function AutoTrain:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
+function AutoTrain:mountTab(page, palette, onStateChanged)
 	self.onChangeCallback = onStateChanged
 	local make = Utils.make
 
@@ -396,9 +415,10 @@ function AutoTrain:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 	table.insert(self.connections, walkBtn.Activated:Connect(function()
 		task.spawn(function()
 			local bag, base = self:findMyPunchBag()
-			if bag and base and self:walkToBag(base) and self.trainStart then
+			local ts = Utils.getRemote("TrainStart")
+			if bag and base and self:walkToBag(base) and ts then
 				pcall(function()
-					(self.trainStart :: RemoteEvent):FireServer(bag)
+					ts:FireServer(bag)
 				end)
 			end
 		end)
@@ -410,10 +430,11 @@ function AutoTrain:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 
 	return function()
 		local tier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
-		local bars = self.trainConfig and self.trainConfig.Bars
+		local trainConfig = Utils.getShared("TrainConfig")
+		local bars = trainConfig and trainConfig.Bars
 		local bar = bars and bars[math.clamp(tier, 1, #bars)]
-		local barName = if bar then tostring(bar.Name) else ("Tier " .. tostring(tier))
-		local pwrRep = if bar and bar.PowerPerRep then Utils.fmtNum(bar.PowerPerRep) else "?"
+		local barName = bar and tostring(bar.Name) or ("Tier " .. tostring(tier))
+		local pwrRep = (bar and bar.PowerPerRep) and Utils.fmtNum(bar.PowerPerRep) or "?"
 		bagInfoLbl.Text = string.format("Bag #%d %s (+%s/rep) · Ore: %s", tier, barName, pwrRep, Utils.fmtNum(self.orch:getOre()))
 		statusLbl.Text = self.statusText
 
@@ -427,10 +448,10 @@ function AutoTrain:mountTab(page: ScrollingFrame, palette: any, onStateChanged: 
 			toggleBtn.Text = "○ Auto Train: ปิดอยู่"
 		end
 
-		boostBtn.BackgroundColor3 = if self.config.AUTO_CLAIM_BOOST then palette.AccentDim else palette.BtnAlt
-		boostBtn.Text = if self.config.AUTO_CLAIM_BOOST then "เก็บ Boost: เปิด" else "เก็บ Boost: ปิด"
-		upgradeBagBtn.BackgroundColor3 = if self.config.AUTO_UPGRADE_BAG then palette.AccentDim else palette.BtnAlt
-		upgradeBagBtn.Text = if self.config.AUTO_UPGRADE_BAG then "ซื้อกระสอบ: เปิด" else "ซื้อกระสอบ: ปิด"
+		boostBtn.BackgroundColor3 = self.config.AUTO_CLAIM_BOOST and palette.AccentDim or palette.BtnAlt
+		boostBtn.Text = self.config.AUTO_CLAIM_BOOST and "เก็บ Boost: เปิด" or "เก็บ Boost: ปิด"
+		upgradeBagBtn.BackgroundColor3 = self.config.AUTO_UPGRADE_BAG and palette.AccentDim or palette.BtnAlt
+		upgradeBagBtn.Text = self.config.AUTO_UPGRADE_BAG and "ซื้อกระสอบ: เปิด" or "ซื้อกระสอบ: ปิด"
 	end
 end
 
@@ -439,27 +460,15 @@ function AutoTrain:start()
 		return
 	end
 	self.running = true
-
-	if self.trainBoostOffer and self.trainBoostClaim then
-		table.insert(self.connections, self.trainBoostOffer.OnClientEvent:Connect(function(offer: any)
-			if not self.running or not self.config.AUTO_CLAIM_BOOST then
-				return
-			end
-			if type(offer) == "table" and offer.Id ~= nil then
-				task.delay(0.35 + math.random() * 0.30, function()
-					if self.running and self.config.AUTO_CLAIM_BOOST and self.trainBoostClaim then
-						pcall(function()
-							(self.trainBoostClaim :: RemoteEvent):FireServer(offer.Id)
-						end)
-					end
-				end)
-			end
-		end))
-	end
-
 	self.loopThread = task.spawn(function()
 		while self.running do
-			self:stepLoop()
+			local ok, err = pcall(function()
+				self:stepLoop()
+			end)
+			if not ok then
+				warn("[AutoTrain] " .. tostring(err))
+				task.wait(1)
+			end
 		end
 	end)
 end

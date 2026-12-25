@@ -1,26 +1,28 @@
---!strict
 --[[
-	Roblox Auto System v3.0 — Full-Loop Client Entrypoint (Destroy Planets for Powers)
-	Wires Orchestrator + 7 modules (Dashboard, Combat, Train, Economy, Events, Roll, RankUp)
-	into AutoHub v3.0 with synchronous kill-old-instance hot-reload cleanup.
+	Roblox Auto System v3.1 — Executor-Safe Full-Loop Client Entrypoint (Destroy Planets for Powers)
+	- Instant UI mount (< 50ms, zero blocking WaitForChild on startup)
+	- Pure Lua/Luau dialect (zero `type` declarations, zero `::` casts, zero `getfenv()`)
+	- Synchronous kill-old-instance hot-reload cleanup + visible startup notification
 ]]
 
 local CLEANUP_KEY = "__ROBLOX_AUTO_SYSTEM_STOP__"
 
 local function killPreviousInstance()
 	local okGenv, genv = pcall(function()
-		return (getfenv() :: any).getgenv()
+		return getgenv()
 	end)
 	if okGenv and type(genv) == "table" and type(genv[CLEANUP_KEY]) == "function" then
 		pcall(genv[CLEANUP_KEY])
 		genv[CLEANUP_KEY] = nil
 	end
-	if type((_G :: any)[CLEANUP_KEY]) == "function" then
-		pcall((_G :: any)[CLEANUP_KEY])
-		(_G :: any)[CLEANUP_KEY] = nil
+	if type(_G[CLEANUP_KEY]) == "function" then
+		pcall(_G[CLEANUP_KEY])
+		_G[CLEANUP_KEY] = nil
 	end
 end
 killPreviousInstance()
+
+print("[AutoHub v3.1] Starting Destroy Planets Auto Hub...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -50,15 +52,16 @@ orch:registerModule("events", autoEvents)
 orch:registerModule("roll", autoRoll)
 orch:registerModule("rank", autoRankUp)
 
--- Restore previously saved user profile if available
 local saved = Utils.loadConfig()
 if saved then
-	orch:importConfig(saved)
+	pcall(function()
+		orch:importConfig(saved)
+	end)
 end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.0",
+	title = "Auto Hub v3.1",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -124,30 +127,39 @@ autoRoll:start()
 autoRankUp:start()
 hub:refresh()
 
+print("[AutoHub v3.1] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
+pcall(function()
+	game:GetService("StarterGui"):SetCore("SendNotification", {
+		Title = "⚡ Auto Hub v3.1",
+		Text = "โหลดสำเร็จ! กด F6 หรือปุ่มมุมขวาบนเพื่อเปิด/ปิด",
+		Duration = 4,
+	})
+end)
+
 local function stopAll()
-	autoEvents:destroy()
-	autoCombat:destroy()
-	autoTrain:destroy()
-	autoEconomy:destroy()
-	autoRoll:destroy()
-	autoRankUp:destroy()
-	dashboard:destroy()
-	hub:destroy()
-	orch:destroy()
-	if (_G :: any)[CLEANUP_KEY] == stopAll then
-		(_G :: any)[CLEANUP_KEY] = nil
+	pcall(function() autoEvents:destroy() end)
+	pcall(function() autoCombat:destroy() end)
+	pcall(function() autoTrain:destroy() end)
+	pcall(function() autoEconomy:destroy() end)
+	pcall(function() autoRoll:destroy() end)
+	pcall(function() autoRankUp:destroy() end)
+	pcall(function() dashboard:destroy() end)
+	pcall(function() hub:destroy() end)
+	pcall(function() orch:destroy() end)
+	if _G[CLEANUP_KEY] == stopAll then
+		_G[CLEANUP_KEY] = nil
 	end
 	pcall(function()
-		local genv = (getfenv() :: any).getgenv()
+		local genv = getgenv()
 		if type(genv) == "table" and genv[CLEANUP_KEY] == stopAll then
 			genv[CLEANUP_KEY] = nil
 		end
 	end)
 end
 
-(_G :: any)[CLEANUP_KEY] = stopAll
+_G[CLEANUP_KEY] = stopAll
 pcall(function()
-	local genv = (getfenv() :: any).getgenv()
+	local genv = getgenv()
 	if type(genv) == "table" then
 		genv[CLEANUP_KEY] = stopAll
 	end

@@ -1,30 +1,41 @@
---!strict
 --[[
-	Core Utilities — Shared helpers for Destroy Planets for Powers Auto Hub v3.0
-	- Safe require / remote lookup
-	- Number & countdown formatting
-	- Character / Ship / Pathfinding / ProximityPrompt helpers
-	- JSON Config persistence (readfile / writefile with graceful fallback)
-	- Anti-AFK (LocalPlayer.Idled + VirtualUser)
+	Core Utilities v3.1 — Executor-Safe & Zero-Blocking Helpers (Destroy Planets for Powers)
+	- Zero type annotations / zero `::` casts / zero `getfenv()` (100% compatible with all Roblox executors)
+	- Non-blocking FindFirstChild remote lookups (never stalls UI startup)
+	- Safe pcall wrappers for VirtualInputManager, VirtualUser, writefile, readfile, fireproximityprompt
 ]]
 
 local HttpService = game:GetService("HttpService")
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-local VirtualUser = game:GetService("VirtualUser")
+
+local okVIM, VirtualInputManager = pcall(function()
+	return game:GetService("VirtualInputManager")
+end)
+if not okVIM then
+	VirtualInputManager = nil
+end
+
+local okVU, VirtualUser = pcall(function()
+	return game:GetService("VirtualUser")
+end)
+if not okVU then
+	VirtualUser = nil
+end
 
 local LocalPlayer = Players.LocalPlayer
 
 local Utils = {}
 
 Utils.CONFIG_FILE = "RobloxAutoHub_DPfP_v3.json"
+Utils._sharedCache = {}
+Utils._sharedTried = {}
 
-function Utils.make(className: string, props: { [string]: any }, parent: Instance?): any
+function Utils.make(className, props, parent)
 	local obj = Instance.new(className)
 	for k, v in pairs(props) do
-		(obj :: any)[k] = v
+		obj[k] = v
 	end
 	if parent then
 		obj.Parent = parent
@@ -32,42 +43,41 @@ function Utils.make(className: string, props: { [string]: any }, parent: Instanc
 	return obj
 end
 
-function Utils.safeRequire(parent: Instance?, childName: string, timeout: number?): any
-	if not parent then
+-- Non-blocking cached Shared ModuleScript loader
+function Utils.getShared(name)
+	if Utils._sharedCache[name] ~= nil then
+		return Utils._sharedCache[name]
+	end
+	if Utils._sharedTried[name] then
 		return nil
 	end
-	local mod = parent:FindFirstChild(childName) or parent:WaitForChild(childName, timeout or 5)
+	local shared = ReplicatedStorage:FindFirstChild("Shared")
+	if not shared then
+		return nil
+	end
+	local mod = shared:FindFirstChild(name)
 	if not mod or not mod:IsA("ModuleScript") then
 		return nil
 	end
+	Utils._sharedTried[name] = true
 	local ok, res = pcall(require, mod)
 	if ok and type(res) == "table" then
+		Utils._sharedCache[name] = res
 		return res
 	end
 	return nil
 end
 
-function Utils.getShared(name: string, timeout: number?): any
-	local shared = ReplicatedStorage:FindFirstChild("Shared") or ReplicatedStorage:WaitForChild("Shared", timeout or 5)
-	return Utils.safeRequire(shared, name, timeout)
-end
-
-function Utils.getRemote(name: string, timeout: number?): Instance?
-	local remotes = ReplicatedStorage:FindFirstChild("Remotes") or ReplicatedStorage:WaitForChild("Remotes", timeout or 5)
+-- Instant non-blocking Remote lookup (never freezes startup)
+function Utils.getRemote(name)
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 	if not remotes then
 		return nil
 	end
-	local found = remotes:FindFirstChild(name)
-	if found then
-		return found
-	end
-	if timeout and timeout > 0 then
-		return remotes:WaitForChild(name, timeout)
-	end
-	return nil
+	return remotes:FindFirstChild(name)
 end
 
-function Utils.fmtNum(n: number?): string
+function Utils.fmtNum(n)
 	if type(n) ~= "number" or n ~= n then
 		return "0"
 	end
@@ -83,13 +93,13 @@ function Utils.fmtNum(n: number?): string
 	}
 	local idx = 1
 	while absN >= 1000 and idx < #suffixes do
-		absN /= 1000
-		idx += 1
+		absN = absN / 1000
+		idx = idx + 1
 	end
 	if idx == 1 then
 		return tostring(math.floor(n + 0.5))
 	end
-	local sign = if n < 0 then "-" else ""
+	local sign = n < 0 and "-" or ""
 	if absN >= 1000 then
 		return string.format("%s%.2e", sign, math.abs(n))
 	elseif absN >= 100 then
@@ -100,14 +110,14 @@ function Utils.fmtNum(n: number?): string
 	return string.format("%s%.2f%s", sign, absN, suffixes[idx])
 end
 
-function Utils.fmtTime(sec: number): string
-	local s = math.max(0, math.floor(sec + 0.5))
+function Utils.fmtTime(sec)
+	local s = math.max(0, math.floor((tonumber(sec) or 0) + 0.5))
 	local m = math.floor(s / 60)
 	local r = s % 60
 	return string.format("%02d:%02d", m, r)
 end
 
-function Utils.decodeJsonList(raw: any): { any }
+function Utils.decodeJsonList(raw)
 	if type(raw) ~= "string" or raw == "" then
 		return {}
 	end
@@ -118,8 +128,8 @@ function Utils.decodeJsonList(raw: any): { any }
 	return {}
 end
 
-function Utils.decodeJsonSet(raw: any): { [any]: boolean }
-	local out: { [any]: boolean } = {}
+function Utils.decodeJsonSet(raw)
+	local out = {}
 	local decoded = Utils.decodeJsonList(raw)
 	for k, v in pairs(decoded) do
 		if type(k) == "number" then
@@ -131,20 +141,20 @@ function Utils.decodeJsonSet(raw: any): { [any]: boolean }
 	return out
 end
 
-function Utils.getCharParts(): (Model?, Humanoid?, BasePart?)
+function Utils.getCharParts()
 	local char = LocalPlayer.Character
 	if not char then
 		return nil, nil, nil
 	end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	local hrp = char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hrp = char:FindFirstChild("HumanoidRootPart")
 	if not hum or not hrp or hum.Health <= 0 then
 		return nil, nil, nil
 	end
 	return char, hum, hrp
 end
 
-function Utils.getMyShip(): Model?
+function Utils.getMyShip()
 	local ships = workspace:FindFirstChild("Ships")
 	if not ships then
 		return nil
@@ -161,7 +171,7 @@ function Utils.getMyShip(): Model?
 	return nil
 end
 
-function Utils.walkToPosition(targetPos: Vector3, arriveDist: number, shouldContinue: (() -> boolean)?): boolean
+function Utils.walkToPosition(targetPos, arriveDist, shouldContinue)
 	local _, hum, hrp = Utils.getCharParts()
 	if not hum or not hrp then
 		return false
@@ -170,7 +180,7 @@ function Utils.walkToPosition(targetPos: Vector3, arriveDist: number, shouldCont
 		return true
 	end
 
-	local function alive(): boolean
+	local function alive()
 		if shouldContinue and not shouldContinue() then
 			return false
 		end
@@ -187,7 +197,7 @@ function Utils.walkToPosition(targetPos: Vector3, arriveDist: number, shouldCont
 		path:ComputeAsync(hrp.Position, targetPos)
 	end)
 
-	local waypoints = if ok and path.Status == Enum.PathStatus.Success then path:GetWaypoints() else nil
+	local waypoints = (ok and path.Status == Enum.PathStatus.Success) and path:GetWaypoints() or nil
 	if not waypoints or #waypoints < 2 then
 		hum:MoveTo(targetPos)
 		local t0 = os.clock()
@@ -245,17 +255,16 @@ function Utils.walkToPosition(targetPos: Vector3, arriveDist: number, shouldCont
 	return false
 end
 
-function Utils.triggerPrompt(prompt: ProximityPrompt)
+function Utils.triggerPrompt(prompt)
 	local okFire = pcall(function()
-		local fn = (getfenv() :: any).fireproximityprompt
-		if type(fn) == "function" then
-			fn(prompt)
+		if type(fireproximityprompt) == "function" then
+			fireproximityprompt(prompt)
 		else
 			error("no fireproximityprompt")
 		end
 	end)
-	if not okFire then
-		local key = if prompt.KeyboardKeyCode ~= Enum.KeyCode.None then prompt.KeyboardKeyCode else Enum.KeyCode.E
+	if not okFire and VirtualInputManager then
+		local key = (prompt.KeyboardKeyCode ~= Enum.KeyCode.None) and prompt.KeyboardKeyCode or Enum.KeyCode.E
 		local hold = math.max(0.14, (prompt.HoldDuration or 0) + 0.20)
 		pcall(function()
 			VirtualInputManager:SendKeyEvent(true, key, false, game)
@@ -265,15 +274,14 @@ function Utils.triggerPrompt(prompt: ProximityPrompt)
 	end
 end
 
-function Utils.saveConfig(data: { [string]: any }): boolean
+function Utils.saveConfig(data)
 	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, data)
 	if not ok or type(encoded) ~= "string" then
 		return false
 	end
 	local okWrite = pcall(function()
-		local fn = (getfenv() :: any).writefile
-		if type(fn) == "function" then
-			fn(Utils.CONFIG_FILE, encoded)
+		if type(writefile) == "function" then
+			writefile(Utils.CONFIG_FILE, encoded)
 		else
 			error("writefile unavailable")
 		end
@@ -281,14 +289,13 @@ function Utils.saveConfig(data: { [string]: any }): boolean
 	return okWrite
 end
 
-function Utils.loadConfig(): { [string]: any }?
+function Utils.loadConfig()
 	local okRead, raw = pcall(function()
-		local env = getfenv() :: any
-		if type(env.isfile) == "function" and not env.isfile(Utils.CONFIG_FILE) then
+		if type(isfile) == "function" and not isfile(Utils.CONFIG_FILE) then
 			return nil
 		end
-		if type(env.readfile) == "function" then
-			return env.readfile(Utils.CONFIG_FILE)
+		if type(readfile) == "function" then
+			return readfile(Utils.CONFIG_FILE)
 		end
 		return nil
 	end)
@@ -302,15 +309,17 @@ function Utils.loadConfig(): { [string]: any }?
 	return nil
 end
 
-function Utils.attachAntiAFK(enabledGetter: () -> boolean): RBXScriptConnection
+function Utils.attachAntiAFK(enabledGetter)
 	return LocalPlayer.Idled:Connect(function()
 		if not enabledGetter() then
 			return
 		end
-		pcall(function()
-			VirtualUser:CaptureController()
-			VirtualUser:ClickButton2(Vector2.new(0, 0))
-		end)
+		if VirtualUser then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new(0, 0))
+			end)
+		end
 	end)
 end
 

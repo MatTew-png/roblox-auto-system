@@ -1,13 +1,7 @@
---!strict
 --[[
-	AutoEconomy Module (Destroy Planets for Powers)
-	- Zero-waste background claims & roadmap-optimal upgrades (non-blocking, runs alongside Train/Combat):
-	  1) Questline auto-claim (QuestAction:InvokeServer("All") & ("Chest"))
-	  2) Achievement auto-claim (AchievementClaim:InvokeServer("All"))
-	  3) Daily / Playtime / Group rewards (RewardAction:InvokeServer("Daily" / "Play" / "Group"))
-	  4) 1-Click Redeem All Active Codes (CodeConfig.List via RewardAction("Code", code))
-	  5) Smart Auto Upgrade Tree (UpgradeAction("Buy", nodeId)) strictly following Shard ROI roadmap order
-	  6) Auto Ship Upgrade Lv 1 -> 5 (ShipUpgrade:InvokeServer())
+	AutoEconomy Module v3.1 — Executor-Safe & Non-Blocking (Destroy Planets for Powers)
+	- Questline, Achievements, Daily/Playtime/Group Rewards, 1-Click All Codes
+	- Smart Auto Upgrade Tree (Shard ROI roadmap order) + Auto Ship Upgrade Lv 1-5
 ]]
 
 local Players = game:GetService("Players")
@@ -19,17 +13,7 @@ local LocalPlayer = Players.LocalPlayer
 local AutoEconomy = {}
 AutoEconomy.__index = AutoEconomy
 
-export type Config = {
-	ENABLED: boolean,
-	AUTO_QUESTS: boolean,
-	AUTO_ACHIEVEMENTS: boolean,
-	AUTO_REWARDS: boolean,
-	AUTO_UPGRADE_TREE: boolean,
-	AUTO_SHIP_UPGRADE: boolean,
-	POLL_INTERVAL: number,
-}
-
-local DEFAULT_CONFIG: Config = {
+local DEFAULT_CONFIG = {
 	ENABLED = false,
 	AUTO_QUESTS = true,
 	AUTO_ACHIEVEMENTS = true,
@@ -39,72 +23,53 @@ local DEFAULT_CONFIG: Config = {
 	POLL_INTERVAL = 2.5,
 }
 
--- Roadmap-verified Shard ROI priority sequence (Finder +40% -> Core DPS -> Utility -> Cannon/Shells -> Weapons -> Mastery -> Endgame)
-local UPGRADE_PRIORITY: { string } = {
-	-- Phase 1: Shard ROI first (+40% Shard drop)
+local UPGRADE_PRIORITY = {
 	"Flight1", "Run1", "Finder1", "Finder2",
-	-- Phase 2: Core DPS multipliers
 	"Attack1", "Attack2", "Attack3", "Attack4", "Attack5",
 	"Crit1", "Crit2", "Crit3", "Crit4", "Crit5",
 	"Echo1", "Echo2", "Echo3",
 	"Cooldown1", "Cooldown2", "Cooldown3",
-	-- Phase 3: Utility & Raid / Mobility
 	"Reach1", "Reach2", "Reach3",
 	"Raid1", "Raid2", "Dash1", "Dash2",
 	"Flight2", "Flight3", "Run2", "Run3",
-	-- Phase 4: Remaining DPS caps
 	"Attack6", "Attack7", "Attack8",
 	"Echo4", "Echo5",
 	"Cooldown4", "Cooldown5",
 	"Reach4", "Reach5", "Flight4", "Flight5",
-	-- Phase 5: Ship Artillery (only bought if ShipLevel >= 3)
 	"Cannon1", "Cannon2", "Cannon3", "Cannon4",
 	"Shells1", "Shells2", "Shells3",
-	-- Phase 6: All 11 base weapons -> unlocks free AllWeapons -> Mastery1..3
 	"W_Fist", "W_Shrine", "W_Quake", "W_Arsenal", "W_Light",
 	"W_StrikeShip", "W_Summoner", "W_Gravity", "W_Wukong", "W_Phoenix", "W_Titan",
 	"Mastery1", "Mastery2", "Mastery3",
-	-- Phase 7: Endgame / Evolved Weapons
 	"W_GalaxyImpact", "W_ShakeTheWorld", "W_StealthBomber",
 	"W_HeavenlySage", "W_WorldEater", "W_Gojo", "W_Sukuna",
 }
 
-function AutoEconomy.new(orchestrator: any, overrides: { [string]: any }?)
-	local cfg = table.clone(DEFAULT_CONFIG) :: any
+function AutoEconomy.new(orchestrator, overrides)
+	local cfg = {}
+	for k, v in pairs(DEFAULT_CONFIG) do
+		cfg[k] = v
+	end
 	if overrides then
 		for k, v in pairs(overrides) do
 			cfg[k] = v
 		end
 	end
 
-	local self = setmetatable({
+	return setmetatable({
 		orch = orchestrator,
-		config = cfg :: Config,
-		questConfig = Utils.getShared("QuestConfig", 5),
-		rewardConfig = Utils.getShared("RewardConfig", 5),
-		codeConfig = Utils.getShared("CodeConfig", 5),
-		upgradeConfig = Utils.getShared("UpgradeConfig", 5),
-		shipConfig = Utils.getShared("ShipConfig", 5),
-
-		questAction = Utils.getRemote("QuestAction", 3) :: RemoteFunction?,
-		achClaim = Utils.getRemote("AchievementClaim", 3) :: RemoteFunction?,
-		rewardAction = Utils.getRemote("RewardAction", 3) :: RemoteFunction?,
-		upgradeAction = Utils.getRemote("UpgradeAction", 3) :: RemoteFunction?,
-		shipUpgrade = Utils.getRemote("ShipUpgrade", 3) :: RemoteFunction?,
-
+		config = cfg,
 		claimsTotal = 0,
 		upgradesBought = 0,
 		statusText = "ปิดอยู่",
 		running = false,
-		connections = {} :: { RBXScriptConnection },
-		loopThread = nil :: thread?,
-		onChangeCallback = nil :: (() -> ())?,
+		connections = {},
+		loopThread = nil,
+		onChangeCallback = nil,
 	}, AutoEconomy)
-
-	return self
 end
 
-function AutoEconomy:setStatus(text: string)
+function AutoEconomy:setStatus(text)
 	if self.statusText ~= text then
 		self.statusText = text
 		if self.onChangeCallback then
@@ -113,21 +78,25 @@ function AutoEconomy:setStatus(text: string)
 	end
 end
 
-function AutoEconomy:getOwnedUpgrades(): { [string]: boolean }
-	local owned: { [string]: boolean } = { Core = true }
+function AutoEconomy:getOwnedUpgrades()
+	local owned = { Core = true }
 	for _, id in ipairs(Utils.decodeJsonList(LocalPlayer:GetAttribute("Upgrades"))) do
 		if type(id) == "string" then
 			owned[id] = true
 		end
 	end
-	if self.upgradeConfig and self.upgradeConfig.AllWeapons and self.upgradeConfig.AllWeapons(owned) then
-		owned["AllWeapons"] = true
+	local uc = Utils.getShared("UpgradeConfig")
+	if uc and uc.AllWeapons then
+		local ok, res = pcall(uc.AllWeapons, owned)
+		if ok and res then
+			owned["AllWeapons"] = true
+		end
 	end
 	return owned
 end
 
-function AutoEconomy:getNextOptimalUpgrade(): (string?, number?)
-	local uc = self.upgradeConfig
+function AutoEconomy:getNextOptimalUpgrade()
+	local uc = Utils.getShared("UpgradeConfig")
 	if not uc or type(uc.ById) ~= "table" or type(uc.CanBuy) ~= "function" then
 		return nil, nil
 	end
@@ -136,8 +105,7 @@ function AutoEconomy:getNextOptimalUpgrade(): (string?, number?)
 
 	for _, id in ipairs(UPGRADE_PRIORITY) do
 		if not owned[id] then
-			-- Skip Cannon/Shells until Ship Lv 3
-			local isArtillery = string.sub(id, 1, 6) == "Cannon" or string.sub(id, 1, 6) == "Shells"
+			local isArtillery = (string.sub(id, 1, 6) == "Cannon") or (string.sub(id, 1, 6) == "Shells")
 			if not (isArtillery and shipLv < 3) then
 				local node = uc.ById[id]
 				if node and uc.CanBuy(owned, id) then
@@ -147,7 +115,6 @@ function AutoEconomy:getNextOptimalUpgrade(): (string?, number?)
 		end
 	end
 
-	-- Fallback: any remaining buyable node not listed
 	for id, node in pairs(uc.ById) do
 		if not owned[id] and type(node) == "table" and not node.Bonus and uc.CanBuy(owned, id) then
 			return id, tonumber(node.Cost) or 0
@@ -156,25 +123,26 @@ function AutoEconomy:getNextOptimalUpgrade(): (string?, number?)
 	return nil, nil
 end
 
-function AutoEconomy:tryClaimQuests(): boolean
-	if not self.config.AUTO_QUESTS or not self.questAction or not self.questConfig then
+function AutoEconomy:tryClaimQuests()
+	local questAction = Utils.getRemote("QuestAction")
+	if not self.config.AUTO_QUESTS or not questAction then
 		return false
 	end
 	local waiting = tonumber(LocalPlayer:GetAttribute("QuestsWaiting")) or 0
 	if waiting > 0 then
 		local ok, res = pcall(function()
-			return (self.questAction :: RemoteFunction):InvokeServer("All")
+			return questAction:InvokeServer("All")
 		end)
 		if ok and type(res) == "table" and res.Ok then
-			self.claimsTotal += 1
+			self.claimsTotal = self.claimsTotal + 1
 			self:setStatus("เก็บเควสสำเร็จ ✓")
 			return true
 		end
 		local okC, resC = pcall(function()
-			return (self.questAction :: RemoteFunction):InvokeServer("Chest")
+			return questAction:InvokeServer("Chest")
 		end)
 		if okC and type(resC) == "table" and resC.Ok then
-			self.claimsTotal += 1
+			self.claimsTotal = self.claimsTotal + 1
 			self:setStatus("เปิดกล่อง Chapter เควสสำเร็จ ✓")
 			return true
 		end
@@ -182,8 +150,9 @@ function AutoEconomy:tryClaimQuests(): boolean
 	return false
 end
 
-function AutoEconomy:tryClaimAchievements(): boolean
-	if not self.config.AUTO_ACHIEVEMENTS or not self.achClaim then
+function AutoEconomy:tryClaimAchievements()
+	local achClaim = Utils.getRemote("AchievementClaim")
+	if not self.config.AUTO_ACHIEVEMENTS or not achClaim then
 		return false
 	end
 	local achieved = Utils.decodeJsonSet(LocalPlayer:GetAttribute("Achieved"))
@@ -199,49 +168,49 @@ function AutoEconomy:tryClaimAchievements(): boolean
 		return false
 	end
 	local ok, res = pcall(function()
-		return (self.achClaim :: RemoteFunction):InvokeServer("All")
+		return achClaim:InvokeServer("All")
 	end)
 	if ok and type(res) == "table" and res.Ok then
-		self.claimsTotal += 1
+		self.claimsTotal = self.claimsTotal + 1
 		self:setStatus("เก็บ Achievement สำเร็จ ✓")
 		return true
 	end
 	return false
 end
 
-function AutoEconomy:tryClaimRewards(): boolean
-	if not self.config.AUTO_REWARDS or not self.rewardAction then
+function AutoEconomy:tryClaimRewards()
+	local rewardAction = Utils.getRemote("RewardAction")
+	if not self.config.AUTO_REWARDS or not rewardAction then
 		return false
 	end
 	local now = workspace:GetServerTimeNow()
 	local didAny = false
 
-	-- Daily reward
 	local dailyNext = tonumber(LocalPlayer:GetAttribute("DailyNext")) or 0
 	if dailyNext <= now then
 		local ok, res = pcall(function()
-			return (self.rewardAction :: RemoteFunction):InvokeServer("Daily")
+			return rewardAction:InvokeServer("Daily")
 		end)
 		if ok and type(res) == "table" and res.Ok then
-			self.claimsTotal += 1
+			self.claimsTotal = self.claimsTotal + 1
 			self:setStatus("เก็บ Daily Reward สำเร็จ ✓")
 			didAny = true
 		end
 	end
 
-	-- Playtime rewards (1..4)
-	if self.rewardConfig and type(self.rewardConfig.Playtime) == "table" then
+	local rewardConfig = Utils.getShared("RewardConfig")
+	if rewardConfig and type(rewardConfig.Playtime) == "table" then
 		local playBase = tonumber(LocalPlayer:GetAttribute("PlayBase")) or 0
 		local playStamp = tonumber(LocalPlayer:GetAttribute("PlayStamp")) or now
 		local elapsed = playBase + math.max(0, now - playStamp)
 		local claimed = Utils.decodeJsonSet(LocalPlayer:GetAttribute("PlayClaimed"))
-		for idx, item in ipairs(self.rewardConfig.Playtime) do
+		for idx, item in ipairs(rewardConfig.Playtime) do
 			if not claimed[idx] and type(item.Seconds) == "number" and elapsed >= item.Seconds then
 				local ok, res = pcall(function()
-					return (self.rewardAction :: RemoteFunction):InvokeServer("Play", idx)
+					return rewardAction:InvokeServer("Play", idx)
 				end)
 				if ok and type(res) == "table" and res.Ok then
-					self.claimsTotal += 1
+					self.claimsTotal = self.claimsTotal + 1
 					self:setStatus(string.format("เก็บ Playtime #%d สำเร็จ ✓", idx))
 					didAny = true
 					task.wait(0.3)
@@ -250,13 +219,12 @@ function AutoEconomy:tryClaimRewards(): boolean
 		end
 	end
 
-	-- Group gift (10,000 Ore)
 	if LocalPlayer:GetAttribute("GroupGiftClaimed") ~= true then
 		local ok, res = pcall(function()
-			return (self.rewardAction :: RemoteFunction):InvokeServer("Group")
+			return rewardAction:InvokeServer("Group")
 		end)
 		if ok and type(res) == "table" and res.Ok then
-			self.claimsTotal += 1
+			self.claimsTotal = self.claimsTotal + 1
 			self:setStatus("เก็บ Group Gift 10,000 Ore สำเร็จ ✓")
 			didAny = true
 		end
@@ -265,13 +233,15 @@ function AutoEconomy:tryClaimRewards(): boolean
 	return didAny
 end
 
-function AutoEconomy:redeemAllCodes(): number
-	if not self.rewardAction then
+function AutoEconomy:redeemAllCodes()
+	local rewardAction = Utils.getRemote("RewardAction")
+	if not rewardAction then
 		return 0
 	end
-	local codes: { string } = {}
-	if self.codeConfig and type(self.codeConfig.List) == "table" then
-		for _, entry in ipairs(self.codeConfig.List) do
+	local codes = {}
+	local codeConfig = Utils.getShared("CodeConfig")
+	if codeConfig and type(codeConfig.List) == "table" then
+		for _, entry in ipairs(codeConfig.List) do
 			if type(entry.Code) == "string" then
 				table.insert(codes, entry.Code)
 			end
@@ -283,49 +253,51 @@ function AutoEconomy:redeemAllCodes(): number
 	local redeemed = 0
 	for _, code in ipairs(codes) do
 		local ok, res = pcall(function()
-			return (self.rewardAction :: RemoteFunction):InvokeServer("Code", code)
+			return rewardAction:InvokeServer("Code", code)
 		end)
 		if ok and type(res) == "table" and res.Ok then
-			redeemed += 1
+			redeemed = redeemed + 1
 		end
-		task.wait(1.1) -- Respect CodeConfig.Cooldown = 1
+		task.wait(1.1)
 	end
 	return redeemed
 end
 
-function AutoEconomy:tryBuyUpgradeTree(): boolean
-	if not self.config.AUTO_UPGRADE_TREE or not self.upgradeAction then
+function AutoEconomy:tryBuyUpgradeTree()
+	local upgradeAction = Utils.getRemote("UpgradeAction")
+	if not self.config.AUTO_UPGRADE_TREE or not upgradeAction then
 		return false
 	end
 	local nextId, cost = self:getNextOptimalUpgrade()
 	if not nextId or not cost then
 		return false
 	end
-	local shards = self.orch:getShards()
-	if shards < cost then
+	if self.orch:getShards() < cost then
 		return false
 	end
 	local ok, res = pcall(function()
-		return (self.upgradeAction :: RemoteFunction):InvokeServer("Buy", nextId)
+		return upgradeAction:InvokeServer("Buy", nextId)
 	end)
 	if ok and type(res) == "table" and res.Ok then
-		self.upgradesBought += 1
+		self.upgradesBought = self.upgradesBought + 1
 		self:setStatus(string.format("อัปต้นไม้: %s (-%d Shards) ✓", nextId, cost))
 		return true
 	end
 	return false
 end
 
-function AutoEconomy:tryUpgradeShip(): boolean
-	if not self.config.AUTO_SHIP_UPGRADE or not self.shipUpgrade or not self.shipConfig then
+function AutoEconomy:tryUpgradeShip()
+	local shipUpgrade = Utils.getRemote("ShipUpgrade")
+	local shipConfig = Utils.getShared("ShipConfig")
+	if not self.config.AUTO_SHIP_UPGRADE or not shipUpgrade or not shipConfig then
 		return false
 	end
 	local lv = self.orch:getShipLevel()
-	local maxLv = tonumber(self.shipConfig.MaxLevel) or 5
+	local maxLv = tonumber(shipConfig.MaxLevel) or 5
 	if lv >= maxLv then
 		return false
 	end
-	local nextDef = self.shipConfig.Levels and self.shipConfig.Levels[lv + 1]
+	local nextDef = shipConfig.Levels and shipConfig.Levels[lv + 1]
 	if not nextDef or type(nextDef.Cost) ~= "number" then
 		return false
 	end
@@ -333,7 +305,7 @@ function AutoEconomy:tryUpgradeShip(): boolean
 		return false
 	end
 	local ok, res = pcall(function()
-		return (self.shipUpgrade :: RemoteFunction):InvokeServer()
+		return shipUpgrade:InvokeServer()
 	end)
 	if ok and type(res) == "table" and res.Ok then
 		self:setStatus(string.format("อัปเกรดยาน → Lv.%d (%s) ✓", lv + 1, tostring(nextDef.Name)))
@@ -377,7 +349,7 @@ function AutoEconomy:stepLoop()
 	task.wait(self.config.POLL_INTERVAL)
 end
 
-function AutoEconomy:setEnabled(nextState: boolean)
+function AutoEconomy:setEnabled(nextState)
 	self.config.ENABLED = nextState
 	if not nextState then
 		self:setStatus("ปิดอยู่")
@@ -389,11 +361,11 @@ function AutoEconomy:setEnabled(nextState: boolean)
 	end
 end
 
-function AutoEconomy:isEnabled(): boolean
+function AutoEconomy:isEnabled()
 	return self.config.ENABLED
 end
 
-function AutoEconomy:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
+function AutoEconomy:mountTab(page, palette, onStateChanged)
 	self.onChangeCallback = onStateChanged
 	local make = Utils.make
 
@@ -442,7 +414,6 @@ function AutoEconomy:mountTab(page: ScrollingFrame, palette: any, onStateChanged
 	make("UICorner", { CornerRadius = UDim.new(0, 8) }, toggleBtn)
 	local toggleStroke = make("UIStroke", { Color = palette.Stroke, Thickness = 1.2 }, toggleBtn)
 
-	-- Row 1: Quests + Achievements
 	local r1 = make("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r1)
 	local qBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r1)
@@ -450,7 +421,6 @@ function AutoEconomy:mountTab(page: ScrollingFrame, palette: any, onStateChanged
 	local aBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r1)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, aBtn)
 
-	-- Row 2: Rewards + Upgrade Tree
 	local r2 = make("Frame", { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r2)
 	local rwBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r2)
@@ -458,7 +428,6 @@ function AutoEconomy:mountTab(page: ScrollingFrame, palette: any, onStateChanged
 	local trBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r2)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, trBtn)
 
-	-- Row 3: Ship Upgrade + Redeem All Codes
 	local r3 = make("Frame", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r3)
 	local shBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r3)
@@ -510,7 +479,7 @@ function AutoEconomy:mountTab(page: ScrollingFrame, palette: any, onStateChanged
 
 	return function()
 		local nextId, cost = self:getNextOptimalUpgrade()
-		local nextTxt = if nextId then string.format("%s (%d)", nextId, cost or 0) else "MAX"
+		local nextTxt = nextId and string.format("%s (%d)", nextId, cost or 0) or "MAX"
 		metaLbl.Text = string.format("Shards: %s · Next Tree: %s · Ship Lv.%d", Utils.fmtNum(self.orch:getShards()), nextTxt, self.orch:getShipLevel())
 		statusLbl.Text = self.statusText
 
@@ -524,20 +493,20 @@ function AutoEconomy:mountTab(page: ScrollingFrame, palette: any, onStateChanged
 			toggleBtn.Text = "○ Auto Economy & Tree: ปิดอยู่"
 		end
 
-		qBtn.BackgroundColor3 = if self.config.AUTO_QUESTS then palette.AccentDim else palette.BtnAlt
-		qBtn.Text = if self.config.AUTO_QUESTS then "เก็บเควส: เปิด" else "เก็บเควส: ปิด"
+		qBtn.BackgroundColor3 = self.config.AUTO_QUESTS and palette.AccentDim or palette.BtnAlt
+		qBtn.Text = self.config.AUTO_QUESTS and "เก็บเควส: เปิด" or "เก็บเควส: ปิด"
 
-		aBtn.BackgroundColor3 = if self.config.AUTO_ACHIEVEMENTS then palette.AccentDim else palette.BtnAlt
-		aBtn.Text = if self.config.AUTO_ACHIEVEMENTS then "เก็บ Achievement: เปิด" else "Achievement: ปิด"
+		aBtn.BackgroundColor3 = self.config.AUTO_ACHIEVEMENTS and palette.AccentDim or palette.BtnAlt
+		aBtn.Text = self.config.AUTO_ACHIEVEMENTS and "เก็บ Achievement: เปิด" or "Achievement: ปิด"
 
-		rwBtn.BackgroundColor3 = if self.config.AUTO_REWARDS then palette.AccentDim else palette.BtnAlt
-		rwBtn.Text = if self.config.AUTO_REWARDS then "Daily/Playtime: เปิด" else "Daily/Playtime: ปิด"
+		rwBtn.BackgroundColor3 = self.config.AUTO_REWARDS and palette.AccentDim or palette.BtnAlt
+		rwBtn.Text = self.config.AUTO_REWARDS and "Daily/Playtime: เปิด" or "Daily/Playtime: ปิด"
 
-		trBtn.BackgroundColor3 = if self.config.AUTO_UPGRADE_TREE then palette.AccentDim else palette.BtnAlt
-		trBtn.Text = if self.config.AUTO_UPGRADE_TREE then "อัป Tree (ROI): เปิด" else "อัป Tree: ปิด"
+		trBtn.BackgroundColor3 = self.config.AUTO_UPGRADE_TREE and palette.AccentDim or palette.BtnAlt
+		trBtn.Text = self.config.AUTO_UPGRADE_TREE and "อัป Tree (ROI): เปิด" or "อัป Tree: ปิด"
 
-		shBtn.BackgroundColor3 = if self.config.AUTO_SHIP_UPGRADE then palette.AccentDim else palette.BtnAlt
-		shBtn.Text = if self.config.AUTO_SHIP_UPGRADE then "อัปยาน Lv1-5: เปิด" else "อัปยาน: ปิด"
+		shBtn.BackgroundColor3 = self.config.AUTO_SHIP_UPGRADE and palette.AccentDim or palette.BtnAlt
+		shBtn.Text = self.config.AUTO_SHIP_UPGRADE and "อัปยาน Lv1-5: เปิด" or "อัปยาน: ปิด"
 	end
 end
 
@@ -548,7 +517,13 @@ function AutoEconomy:start()
 	self.running = true
 	self.loopThread = task.spawn(function()
 		while self.running do
-			self:stepLoop()
+			local ok, err = pcall(function()
+				self:stepLoop()
+			end)
+			if not ok then
+				warn("[AutoEconomy] " .. tostring(err))
+				task.wait(1)
+			end
 		end
 	end)
 end

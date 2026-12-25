@@ -1,10 +1,9 @@
---!strict
 --[[
-	AutoEvents Module (Destroy Planets for Powers)
+	AutoEvents Module v3.1 — Executor-Safe & Non-Blocking (Destroy Planets for Powers)
 	- Live Raid Boss (:00, 15m) & Candy Crash (:15, 2m) countdowns & Gear/Stone status
-	- Auto Raid (Priority 100): Travels to Raid planet, targets Shield Drones (>= 3 hits guarantees loot!),
-	  attacks boss with combat suite, equips Lucky ("Echo") stone before opening RaidChest!
-	- Auto Candy Crash (Priority 80): Rapid planet kill + Dash Punch loop during the 2-minute SugarRush window.
+	- Auto Raid (Priority 100): Travels to Raid planet, targets Shield Drones (>= 3 hits),
+	  attacks boss, equips Lucky ("Echo") stone before opening RaidChest, returns after!
+	- Auto Candy Crash (Priority 80): Rapid planet kill + Dash Punch loop during SugarRush.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -17,49 +16,39 @@ local LocalPlayer = Players.LocalPlayer
 local AutoEvents = {}
 AutoEvents.__index = AutoEvents
 
-export type Config = {
-	AUTO_RAID: boolean,
-	AUTO_RAID_CHEST: boolean,
-	AUTO_CANDY: boolean,
-}
-
-local DEFAULT_CONFIG: Config = {
+local DEFAULT_CONFIG = {
 	AUTO_RAID = false,
 	AUTO_RAID_CHEST = true,
 	AUTO_CANDY = false,
 }
 
-function AutoEvents.new(orchestrator: any, combatModule: any, overrides: { [string]: any }?)
-	local cfg = table.clone(DEFAULT_CONFIG) :: any
+function AutoEvents.new(orchestrator, combatModule, overrides)
+	local cfg = {}
+	for k, v in pairs(DEFAULT_CONFIG) do
+		cfg[k] = v
+	end
 	if overrides then
 		for k, v in pairs(overrides) do
 			cfg[k] = v
 		end
 	end
 
-	local self = setmetatable({
+	return setmetatable({
 		orch = orchestrator,
 		combat = combatModule,
-		config = cfg :: Config,
-		raidConfig = Utils.getShared("RaidConfig", 5),
-		equipConfig = Utils.getShared("EquipConfig", 5),
-		raidChest = Utils.getRemote("RaidChest", 2) :: RemoteEvent?,
-		shipTravel = Utils.getRemote("ShipTravel", 3) :: RemoteFunction?,
-
+		config = cfg,
 		lastTravelAt = 0,
 		lastChestAt = 0,
-		raidReturnPlanet = nil :: string?,
+		raidReturnPlanet = nil,
 		statusText = "ปิดอยู่",
 		running = false,
-		connections = {} :: { RBXScriptConnection },
-		loopThread = nil :: thread?,
-		onChangeCallback = nil :: (() -> ())?,
+		connections = {},
+		loopThread = nil,
+		onChangeCallback = nil,
 	}, AutoEvents)
-
-	return self
 end
 
-function AutoEvents:setStatus(text: string)
+function AutoEvents:setStatus(text)
 	if self.statusText ~= text then
 		self.statusText = text
 		if self.onChangeCallback then
@@ -68,18 +57,17 @@ function AutoEvents:setStatus(text: string)
 	end
 end
 
-function AutoEvents:findRaidTarget(): (Vector3?, boolean)
-	-- Priority 1: Shield Drones (3 hits = guaranteed Raid loot eligibility!)
+function AutoEvents:findRaidTarget()
 	local raidFx = workspace:FindFirstChild("RaidFx")
 	local drones = raidFx and raidFx:FindFirstChild("Drones")
 	local _, _, hrp = Utils.getCharParts()
 
 	if drones then
-		local bestPos: Vector3? = nil
+		local bestPos = nil
 		local bestDist = math.huge
 		for _, desc in ipairs(drones:GetDescendants()) do
 			if desc:IsA("BasePart") and (CollectionService:HasTag(desc, "RaidDrone") or desc.Name == "Core") then
-				local d = if hrp then (desc.Position - hrp.Position).Magnitude else 0
+				local d = hrp and (desc.Position - hrp.Position).Magnitude or 0
 				if d < bestDist then
 					bestDist = d
 					bestPos = desc.Position
@@ -91,9 +79,9 @@ function AutoEvents:findRaidTarget(): (Vector3?, boolean)
 		end
 	end
 
-	-- Priority 2: Raid Planet surface
+	local raidConfig = Utils.getShared("RaidConfig")
 	local planets = workspace:FindFirstChild("Planets")
-	local raidId = (self.raidConfig and self.raidConfig.PlanetId) or "Raid"
+	local raidId = (raidConfig and raidConfig.PlanetId) or "Raid"
 	local raidPlanet = planets and planets:FindFirstChild(raidId)
 	if raidPlanet then
 		local center = raidPlanet:GetAttribute("Center")
@@ -103,9 +91,9 @@ function AutoEvents:findRaidTarget(): (Vector3?, boolean)
 		end
 	end
 
-	if self.raidConfig and self.raidConfig.Center and self.raidConfig.Radius then
+	if raidConfig and raidConfig.Center and raidConfig.Radius then
 		local ok, c, r = pcall(function()
-			return self.raidConfig.Center(), self.raidConfig.Radius()
+			return raidConfig.Center(), raidConfig.Radius()
 		end)
 		if ok and typeof(c) == "Vector3" and type(r) == "number" then
 			return self.combat:computeHitPoint(c, r), false
@@ -115,12 +103,12 @@ function AutoEvents:findRaidTarget(): (Vector3?, boolean)
 	return nil, false
 end
 
-function AutoEvents:getGearSummary(): string
-	local ec = self.equipConfig
+function AutoEvents:getGearSummary()
+	local ec = Utils.getShared("EquipConfig")
 	if not ec or type(ec.Rarities) ~= "table" then
 		return "Raid Gear: -"
 	end
-	local function rLabel(slotId: string): string
+	local function rLabel(slotId)
 		local lv = tonumber(LocalPlayer:GetAttribute("Gear_" .. slotId)) or 0
 		if lv <= 0 or not ec.Rarities[lv] then
 			return "-"
@@ -130,13 +118,14 @@ function AutoEvents:getGearSummary(): string
 	local ownedStones = Utils.decodeJsonSet(LocalPlayer:GetAttribute("Stones"))
 	local stoneCnt = 0
 	for _ in pairs(ownedStones) do
-		stoneCnt += 1
+		stoneCnt = stoneCnt + 1
 	end
 	return string.format("Gear H:%s E:%s G:%s · Stones: %d/3", rLabel("Helmet"), rLabel("Engine"), rLabel("Gauntlet"), stoneCnt)
 end
 
-function AutoEvents:tryOpenRaidChest(): boolean
-	if not self.config.AUTO_RAID_CHEST or not self.raidChest then
+function AutoEvents:tryOpenRaidChest()
+	local raidChest = Utils.getRemote("RaidChest")
+	if not self.config.AUTO_RAID_CHEST or not raidChest then
 		return false
 	end
 	if LocalPlayer:GetAttribute("RaidChest") ~= true then
@@ -147,18 +136,16 @@ function AutoEvents:tryOpenRaidChest(): boolean
 		return false
 	end
 	self.lastChestAt = now
-	-- Equip Lucky ("Echo") stone before opening Raid Chest for double rarity roll!
 	self.orch:equipStoneFor("Raid")
 	task.wait(0.25)
 	pcall(function()
-		(self.raidChest :: RemoteEvent):FireServer("Open")
+		raidChest:FireServer("Open")
 	end)
 	self:setStatus("เปิดกล่อง Raid Chest อัตโนมัติ (Lucky Stone) ✓")
 	return true
 end
 
 function AutoEvents:stepLoop()
-	-- Always check RaidChest even when Raid just ended
 	self:tryOpenRaidChest()
 
 	if not self.config.AUTO_RAID and not self.config.AUTO_CANDY then
@@ -168,14 +155,15 @@ function AutoEvents:stepLoop()
 		return
 	end
 
-	-- 1. Priority 100: Active Raid Boss (:00)
 	if self.config.AUTO_RAID and self.orch:isRaidActive() then
 		if self.orch:claim("Raid", self.orch.PRIORITY.RAID) then
 			self.orch:equipStoneFor("Raid")
-			local raidId = (self.raidConfig and self.raidConfig.PlanetId) or "Raid"
+			local raidConfig = Utils.getShared("RaidConfig")
+			local raidId = (raidConfig and raidConfig.PlanetId) or "Raid"
 			local curPid = self.orch:getCurrentPlanetId()
+			local shipTravel = Utils.getRemote("ShipTravel")
 
-			if curPid ~= raidId and self.shipTravel then
+			if curPid ~= raidId and shipTravel then
 				if curPid and curPid ~= raidId then
 					self.raidReturnPlanet = curPid
 				end
@@ -183,7 +171,7 @@ function AutoEvents:stepLoop()
 					self.lastTravelAt = os.clock()
 					self:setStatus("กำลังวาร์ปไป Raid Boss (Rogue World)...")
 					pcall(function()
-						(self.shipTravel :: RemoteFunction):InvokeServer(raidId)
+						shipTravel:InvokeServer(raidId)
 					end)
 					task.wait(1.2)
 					return
@@ -194,7 +182,7 @@ function AutoEvents:stepLoop()
 			if hitPos then
 				self.combat:fireCombatSuite(raidId, hitPos)
 				local rs = self.orch:getRaidState()
-				local phase = if rs then tostring(rs:GetAttribute("PhaseId") or "Active") else "Active"
+				local phase = rs and tostring(rs:GetAttribute("PhaseId") or "Active") or "Active"
 				if isDrone then
 					self:setStatus("⚔️ Raid: ยิง Shield Drone (" .. phase .. ")!")
 				else
@@ -209,18 +197,17 @@ function AutoEvents:stepLoop()
 	else
 		if self.orch.activeOwner == "Raid" then
 			self.orch:release("Raid")
-			-- Return ship to previous planet after Raid ends
-			if self.raidReturnPlanet and self.shipTravel then
+			local shipTravel = Utils.getRemote("ShipTravel")
+			if self.raidReturnPlanet and shipTravel then
 				local retId = self.raidReturnPlanet
 				self.raidReturnPlanet = nil
 				pcall(function()
-					(self.shipTravel :: RemoteFunction):InvokeServer(retId)
+					shipTravel:InvokeServer(retId)
 				end)
 			end
 		end
 	end
 
-	-- 2. Priority 80: Active Candy Crash (:15, 2m)
 	if self.config.AUTO_CANDY and self.orch:isCandyActive() then
 		if self.orch:claim("CandyCrash", self.orch.PRIORITY.CANDY) then
 			self.orch:equipStoneFor("Combat")
@@ -240,18 +227,17 @@ function AutoEvents:stepLoop()
 		self.orch:release("CandyCrash")
 	end
 
-	-- Idle countdown status
 	local rOn, rSec = self.orch:getRaidCountdown()
 	local cOn, cSec = self.orch:getCandyCountdown()
 	self:setStatus(string.format(
 		"รออีเวนต์ · Raid %s · Candy %s",
-		if rOn then "NOW" else Utils.fmtTime(rSec),
-		if cOn then "NOW" else Utils.fmtTime(cSec)
+		rOn and "NOW" or Utils.fmtTime(rSec),
+		cOn and "NOW" or Utils.fmtTime(cSec)
 	))
 	task.wait(0.6)
 end
 
-function AutoEvents:setEnabled(nextState: boolean)
+function AutoEvents:setEnabled(nextState)
 	self.config.AUTO_RAID = nextState
 	self.config.AUTO_CANDY = nextState
 	if not nextState then
@@ -264,11 +250,11 @@ function AutoEvents:setEnabled(nextState: boolean)
 	end
 end
 
-function AutoEvents:isEnabled(): boolean
+function AutoEvents:isEnabled()
 	return self.config.AUTO_RAID or self.config.AUTO_CANDY
 end
 
-function AutoEvents:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
+function AutoEvents:mountTab(page, palette, onStateChanged)
 	self.onChangeCallback = onStateChanged
 	local make = Utils.make
 
@@ -386,8 +372,8 @@ function AutoEvents:mountTab(page: ScrollingFrame, palette: any, onStateChanged:
 		local cOn, cSec = self.orch:getCandyCountdown()
 		clockLbl.Text = string.format(
 			"Raid (:00): %s · Candy (:15): %s",
-			if rOn then ("ACTIVE " .. Utils.fmtTime(rSec)) else Utils.fmtTime(rSec),
-			if cOn then ("ACTIVE " .. Utils.fmtTime(cSec)) else Utils.fmtTime(cSec)
+			rOn and ("ACTIVE " .. Utils.fmtTime(rSec)) or Utils.fmtTime(rSec),
+			cOn and ("ACTIVE " .. Utils.fmtTime(cSec)) or Utils.fmtTime(cSec)
 		)
 		gearLbl.Text = self:getGearSummary()
 		statusLbl.Text = self.statusText
@@ -402,11 +388,11 @@ function AutoEvents:mountTab(page: ScrollingFrame, palette: any, onStateChanged:
 			raidBtn.Text = "○ Auto Raid Boss (:00): ปิดอยู่"
 		end
 
-		candyBtn.BackgroundColor3 = if self.config.AUTO_CANDY then palette.On else palette.Off
-		candyBtn.Text = if self.config.AUTO_CANDY then "● Auto Candy Crash (:15): เปิดใช้งาน" else "○ Auto Candy Crash (:15): ปิดอยู่"
+		candyBtn.BackgroundColor3 = self.config.AUTO_CANDY and palette.On or palette.Off
+		candyBtn.Text = self.config.AUTO_CANDY and "● Auto Candy Crash (:15): เปิดใช้งาน" or "○ Auto Candy Crash (:15): ปิดอยู่"
 
-		chestBtn.BackgroundColor3 = if self.config.AUTO_RAID_CHEST then palette.AccentDim else palette.BtnAlt
-		chestBtn.Text = if self.config.AUTO_RAID_CHEST then "เปิด Raid Chest อัตโนมัติ (+Lucky Stone): เปิด" else "เปิด Raid Chest อัตโนมัติ: ปิด"
+		chestBtn.BackgroundColor3 = self.config.AUTO_RAID_CHEST and palette.AccentDim or palette.BtnAlt
+		chestBtn.Text = self.config.AUTO_RAID_CHEST and "เปิด Raid Chest อัตโนมัติ (+Lucky Stone): เปิด" or "เปิด Raid Chest อัตโนมัติ: ปิด"
 	end
 end
 
@@ -417,7 +403,13 @@ function AutoEvents:start()
 	self.running = true
 	self.loopThread = task.spawn(function()
 		while self.running do
-			self:stepLoop()
+			local ok, err = pcall(function()
+				self:stepLoop()
+			end)
+			if not ok then
+				warn("[AutoEvents] " .. tostring(err))
+				task.wait(1)
+			end
 		end
 	end)
 end

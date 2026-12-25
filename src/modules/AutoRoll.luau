@@ -1,10 +1,8 @@
---!strict
 --[[
-	AutoRoll & Smart Trait Sniper Module v3.0 (Orchestrator-aware)
+	AutoRoll & Smart Trait Sniper Module v3.1 — Executor-Safe & Non-Blocking
 	- Watches Core Reactor RollState ("Rolling" / "Held") on LocalPlayer
 	- Claims Orchestrator PRIORITY.ROLL briefly to walk to CollectPrompt & collect, then releases immediately
-	- Smart Trait Sniper: rolls Remotes.TraitAction:InvokeServer("Roll") and AUTO-STOPS immediately
-	  when the equipped weapon hits a target Band (Band 4: VoidHeart/Ruin/Brawler/Kingslayer/Juggernaut, or Band 3+)!
+	- Smart Trait Sniper: rolls Remotes.TraitAction("Roll") and AUTO-STOPS immediately on target Band (4 or 3+)!
 ]]
 
 local Players = game:GetService("Players")
@@ -16,15 +14,7 @@ local LocalPlayer = Players.LocalPlayer
 local AutoRoll = {}
 AutoRoll.__index = AutoRoll
 
-export type Config = {
-	ENABLED: boolean,
-	AUTO_TRAIT_ROLL: boolean,
-	TRAIT_STOP_BAND: number, -- 4 = Band 4 only (VoidHeart/Ruin/Brawler/Kingslayer/Juggernaut), 3 = Band 3+
-	COLLECT_COOLDOWN: number,
-	TRAIT_INTERVAL: number,
-}
-
-local DEFAULT_CONFIG: Config = {
+local DEFAULT_CONFIG = {
 	ENABLED = false,
 	AUTO_TRAIT_ROLL = false,
 	TRAIT_STOP_BAND = 4,
@@ -32,35 +22,32 @@ local DEFAULT_CONFIG: Config = {
 	TRAIT_INTERVAL = 0.55,
 }
 
-function AutoRoll.new(orchestrator: any, overrides: { [string]: any }?)
-	local cfg = table.clone(DEFAULT_CONFIG) :: any
+function AutoRoll.new(orchestrator, overrides)
+	local cfg = {}
+	for k, v in pairs(DEFAULT_CONFIG) do
+		cfg[k] = v
+	end
 	if overrides then
 		for k, v in pairs(overrides) do
 			cfg[k] = v
 		end
 	end
 
-	local self = setmetatable({
+	return setmetatable({
 		orch = orchestrator,
-		config = cfg :: Config,
-		rollConfig = Utils.getShared("RollConfig", 5),
-		weaponMenu = Utils.getShared("WeaponMenu", 5),
-		traitConfig = Utils.getShared("TraitConfig", 5),
-		traitAction = Utils.getRemote("TraitAction", 2) :: RemoteFunction?,
+		config = cfg,
 		lastCollectAt = 0,
 		lastTraitAt = 0,
 		collectedCount = 0,
 		statusText = "ปิดอยู่",
 		running = false,
-		connections = {} :: { RBXScriptConnection },
-		loopThread = nil :: thread?,
-		onChangeCallback = nil :: (() -> ())?,
+		connections = {},
+		loopThread = nil,
+		onChangeCallback = nil,
 	}, AutoRoll)
-
-	return self
 end
 
-function AutoRoll:setStatus(text: string)
+function AutoRoll:setStatus(text)
 	if self.statusText ~= text then
 		self.statusText = text
 		if self.onChangeCallback then
@@ -69,7 +56,7 @@ function AutoRoll:setStatus(text: string)
 	end
 end
 
-function AutoRoll:findMyCollectPrompt(): (ProximityPrompt?, Vector3?)
+function AutoRoll:findMyCollectPrompt()
 	local myShip = Utils.getMyShip()
 	if not myShip then
 		return nil, nil
@@ -77,7 +64,7 @@ function AutoRoll:findMyCollectPrompt(): (ProximityPrompt?, Vector3?)
 	for _, desc in ipairs(myShip:GetDescendants()) do
 		if desc:IsA("ProximityPrompt") and desc.Name == "CollectPrompt" then
 			local parent = desc.Parent
-			local pos: Vector3? = nil
+			local pos = nil
 			if parent and parent:IsA("BasePart") then
 				pos = parent.Position
 			elseif parent and parent:IsA("Attachment") then
@@ -89,7 +76,7 @@ function AutoRoll:findMyCollectPrompt(): (ProximityPrompt?, Vector3?)
 	return nil, nil
 end
 
-function AutoRoll:collectNow(): boolean
+function AutoRoll:collectNow()
 	local prompt, pos = self:findMyCollectPrompt()
 	if not prompt or not pos then
 		self:setStatus("ไม่พบเครื่อง Roll บนยาน")
@@ -116,7 +103,7 @@ function AutoRoll:collectNow(): boolean
 	self:setStatus("กำลังเก็บผลสุ่ม...")
 	Utils.triggerPrompt(prompt)
 	self.lastCollectAt = os.clock()
-	self.collectedCount += 1
+	self.collectedCount = self.collectedCount + 1
 
 	task.wait(0.35)
 	self.orch:release("RollCollect")
@@ -124,9 +111,10 @@ function AutoRoll:collectNow(): boolean
 	return true
 end
 
-function AutoRoll:getPitySummary(): string
-	local parts: { string } = {}
-	local tiers = self.rollConfig and self.rollConfig.Tiers
+function AutoRoll:getPitySummary()
+	local parts = {}
+	local rollConfig = Utils.getShared("RollConfig")
+	local tiers = rollConfig and rollConfig.Tiers
 	if type(tiers) == "table" then
 		for _, t in ipairs(tiers) do
 			local cnt = tonumber(LocalPlayer:GetAttribute("RollCount_" .. tostring(t.Id))) or 0
@@ -141,15 +129,15 @@ function AutoRoll:getPitySummary(): string
 	return "Pity " .. table.concat(parts, " · ")
 end
 
-function AutoRoll:getTraitRerolls(): number
+function AutoRoll:getTraitRerolls()
 	local freeR = tonumber(LocalPlayer:GetAttribute("TraitRerolls")) or 0
 	local paidR = tonumber(LocalPlayer:GetAttribute("PaidTraitRerolls")) or 0
 	return freeR + paidR
 end
 
-function AutoRoll:getCurrentTrait(): (string?, number, string)
-	local tc = self.traitConfig
-	local curId: string? = nil
+function AutoRoll:getCurrentTrait()
+	local tc = Utils.getShared("TraitConfig")
+	local curId = nil
 	if tc and type(tc.Of) == "function" then
 		local ok, tid = pcall(tc.Of, LocalPlayer)
 		if ok and type(tid) == "string" then
@@ -168,7 +156,7 @@ function AutoRoll:getCurrentTrait(): (string?, number, string)
 	end
 	local entry = tc and tc.ById and tc.ById[curId]
 	if type(entry) == "table" then
-		local title = if tc.Title then tostring(tc.Title(entry)) else tostring(entry.Name or curId)
+		local title = (tc.Title and tostring(tc.Title(entry))) or tostring(entry.Name or curId)
 		return curId, tonumber(entry.Band) or 0, title
 	end
 	return curId, 0, curId
@@ -180,7 +168,6 @@ function AutoRoll:stepLoop()
 		return
 	end
 
-	-- 1. Core Reactor Auto-Collect when RollState == "Held"
 	if self.config.ENABLED then
 		local state = LocalPlayer:GetAttribute("RollState")
 		if state == "Held" then
@@ -194,8 +181,8 @@ function AutoRoll:stepLoop()
 		end
 	end
 
-	-- 2. Smart Trait Sniper (Auto-Stops on Target Band!)
-	if self.config.AUTO_TRAIT_ROLL and self.traitAction then
+	local traitAction = Utils.getRemote("TraitAction")
+	if self.config.AUTO_TRAIT_ROLL and traitAction then
 		local _, curBand, curName = self:getCurrentTrait()
 		if curBand >= self.config.TRAIT_STOP_BAND then
 			self.config.AUTO_TRAIT_ROLL = false
@@ -205,7 +192,7 @@ function AutoRoll:stepLoop()
 			if rerolls > 0 and (os.clock() - self.lastTraitAt) >= self.config.TRAIT_INTERVAL then
 				self.lastTraitAt = os.clock()
 				pcall(function()
-					(self.traitAction :: RemoteFunction):InvokeServer("Roll")
+					traitAction:InvokeServer("Roll")
 				end)
 			elseif rerolls <= 0 then
 				self.config.AUTO_TRAIT_ROLL = false
@@ -217,7 +204,7 @@ function AutoRoll:stepLoop()
 	task.wait(0.28)
 end
 
-function AutoRoll:setEnabled(nextState: boolean)
+function AutoRoll:setEnabled(nextState)
 	self.config.ENABLED = nextState
 	if not nextState and not self.config.AUTO_TRAIT_ROLL then
 		self:setStatus("ปิดอยู่")
@@ -227,11 +214,11 @@ function AutoRoll:setEnabled(nextState: boolean)
 	end
 end
 
-function AutoRoll:isEnabled(): boolean
+function AutoRoll:isEnabled()
 	return self.config.ENABLED or self.config.AUTO_TRAIT_ROLL
 end
 
-function AutoRoll:mountTab(page: ScrollingFrame, palette: any, onStateChanged: () -> ())
+function AutoRoll:mountTab(page, palette, onStateChanged)
 	self.onChangeCallback = onStateChanged
 	local make = Utils.make
 
@@ -330,7 +317,7 @@ function AutoRoll:mountTab(page: ScrollingFrame, palette: any, onStateChanged: (
 		onStateChanged()
 	end))
 	table.insert(self.connections, bandBtn.Activated:Connect(function()
-		self.config.TRAIT_STOP_BAND = if self.config.TRAIT_STOP_BAND == 4 then 3 else 4
+		self.config.TRAIT_STOP_BAND = (self.config.TRAIT_STOP_BAND == 4) and 3 or 4
 		onStateChanged()
 	end))
 	table.insert(self.connections, collectBtn.Activated:Connect(function()
@@ -344,8 +331,9 @@ function AutoRoll:mountTab(page: ScrollingFrame, palette: any, onStateChanged: (
 		local resId = LocalPlayer:GetAttribute("RollResult")
 		local resName = "-"
 		if typeof(resId) == "string" and #resId > 0 then
-			local entry = self.weaponMenu and self.weaponMenu.ById and self.weaponMenu.ById[resId]
-			resName = if entry and entry.Name then tostring(entry.Name) else resId
+			local weaponMenu = Utils.getShared("WeaponMenu")
+			local entry = weaponMenu and weaponMenu.ById and weaponMenu.ById[resId]
+			resName = (entry and entry.Name) and tostring(entry.Name) or resId
 		end
 		local _, curBand, curTrait = self:getCurrentTrait()
 		metaLbl.Text = string.format("Reactor Lv.%d/9 · State: %s · Last: %s", lv, tostring(LocalPlayer:GetAttribute("RollState") or "Idle"), resName)
@@ -363,9 +351,9 @@ function AutoRoll:mountTab(page: ScrollingFrame, palette: any, onStateChanged: (
 		end
 
 		local rerolls = self:getTraitRerolls()
-		traitBtn.BackgroundColor3 = if self.config.AUTO_TRAIT_ROLL then palette.Purple else palette.BtnAlt
-		traitBtn.Text = string.format("🎯 Trait Sniper (%d): %s", rerolls, if self.config.AUTO_TRAIT_ROLL then "ON" else "OFF")
-		bandBtn.Text = if self.config.TRAIT_STOP_BAND == 4 then "หยุดเมื่อ: Band 4" else "หยุดเมื่อ: Band 3+"
+		traitBtn.BackgroundColor3 = self.config.AUTO_TRAIT_ROLL and palette.Purple or palette.BtnAlt
+		traitBtn.Text = string.format("🎯 Trait Sniper (%d): %s", rerolls, self.config.AUTO_TRAIT_ROLL and "ON" or "OFF")
+		bandBtn.Text = (self.config.TRAIT_STOP_BAND == 4) and "หยุดเมื่อ: Band 4" or "หยุดเมื่อ: Band 3+"
 	end
 end
 
@@ -376,7 +364,13 @@ function AutoRoll:start()
 	self.running = true
 	self.loopThread = task.spawn(function()
 		while self.running do
-			self:stepLoop()
+			local ok, err = pcall(function()
+				self:stepLoop()
+			end)
+			if not ok then
+				warn("[AutoRoll] " .. tostring(err))
+				task.wait(1)
+			end
 		end
 	end)
 end

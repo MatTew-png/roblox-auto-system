@@ -1,9 +1,8 @@
---!strict
 --[[
-	AutoHub UI v3.0 — Full-Loop Tabbed Command Center
-	- Live Raid (:00) & Candy Crash (:15) countdown ticker right inside the header
-	- Scrollable horizontal tab bar supporting 7+ modules cleanly
-	- Draggable window + Top-Right Toggle Pill + F6 Hotkey + Game Settings Header shortcut
+	AutoHub UI v3.1 — Executor-Safe Tabbed Command Center
+	- Zero Luau type syntax (100% executor compatible)
+	- Renders instantaneously on startup with live Raid (:00) / Candy (:15) header ticker
+	- Draggable modal + Top-Right Toggle Pill + F6 Hotkey + Settings Header shortcut
 ]]
 
 local Players = game:GetService("Players")
@@ -37,18 +36,11 @@ local PALETTE = {
 	Pink = Color3.fromRGB(244, 114, 182),
 }
 
-export type TabDef = {
-	id: string,
-	label: string,
-	isActive: () -> boolean,
-	mount: (page: ScrollingFrame, palette: any, onStateChanged: () -> ()) -> () -> (),
-}
-
-function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.KeyCode?, orchestrator: any? }?)
+function AutoHub.new(opts)
 	local make = Utils.make
 	local guiName = (opts and opts.guiName) or "RobloxAutoHubGui"
-	local title = (opts and opts.title) or "Auto Hub v3.0"
-	local toggleKey = if opts and opts.toggleKey ~= nil then opts.toggleKey else Enum.KeyCode.F6
+	local title = (opts and opts.title) or "Auto Hub v3.1"
+	local toggleKey = (opts and opts.toggleKey ~= nil) and opts.toggleKey or Enum.KeyCode.F6
 	local orchestrator = opts and opts.orchestrator
 
 	local old = PlayerGui:FindFirstChild(guiName)
@@ -62,9 +54,8 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		IgnoreGuiInset = true,
 		DisplayOrder = 100,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	}, PlayerGui) :: ScreenGui
+	}, PlayerGui)
 
-	-- Top-right quick toggle pill (left of game's Settings gear)
 	local openBtn = make("TextButton", {
 		Name = "ToggleHubBtn",
 		AnchorPoint = Vector2.new(1, 0),
@@ -77,7 +68,7 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		Text = "⚡ Auto Hub v3",
 		TextSize = 12,
 		TextColor3 = PALETTE.TextMain,
-	}, gui) :: TextButton
+	}, gui)
 	make("UICorner", { CornerRadius = UDim.new(0, 10) }, openBtn)
 	make("UIStroke", { Color = PALETTE.Accent, Thickness = 1.4 }, openBtn)
 
@@ -94,10 +85,9 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		TextSize = 9,
 		TextColor3 = PALETTE.TextMain,
 		ZIndex = 5,
-	}, openBtn) :: TextLabel
+	}, openBtn)
 	make("UICorner", { CornerRadius = UDim.new(1, 0) }, badge)
 
-	-- Main modal container (460x420)
 	local panel = make("Frame", {
 		Name = "HubPanel",
 		Visible = true,
@@ -106,17 +96,16 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		Size = UDim2.fromOffset(460, 420),
 		BackgroundColor3 = PALETTE.Panel,
 		BorderSizePixel = 0,
-	}, gui) :: Frame
+	}, gui)
 	make("UICorner", { CornerRadius = UDim.new(0, 14) }, panel)
 	make("UIStroke", { Color = PALETTE.Stroke, Thickness = 1.6 }, panel)
 
-	-- Draggable Header
 	local header = make("Frame", {
 		Name = "Header",
 		Size = UDim2.new(1, 0, 0, 42),
 		BackgroundColor3 = PALETTE.Bg,
 		BorderSizePixel = 0,
-	}, panel) :: Frame
+	}, panel)
 	make("UICorner", { CornerRadius = UDim.new(0, 14) }, header)
 
 	make("TextLabel", {
@@ -130,7 +119,6 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, header)
 
-	-- Live Event Countdown Pill inside header
 	local tickerLbl = make("TextLabel", {
 		Name = "EventTicker",
 		BackgroundColor3 = PALETTE.Card,
@@ -141,7 +129,7 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		Text = "Raid --:-- · Candy --:--",
 		TextSize = 10,
 		TextColor3 = PALETTE.Gold,
-	}, header) :: TextLabel
+	}, header)
 	make("UICorner", { CornerRadius = UDim.new(0, 7) }, tickerLbl)
 
 	local closeBtn = make("TextButton", {
@@ -154,10 +142,9 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		Text = "X",
 		TextSize = 13,
 		TextColor3 = PALETTE.TextMain,
-	}, header) :: TextButton
+	}, header)
 	make("UICorner", { CornerRadius = UDim.new(0, 8) }, closeBtn)
 
-	-- Horizontal scrollable tab bar
 	local tabBar = make("ScrollingFrame", {
 		Name = "TabBar",
 		Position = UDim2.fromOffset(10, 48),
@@ -168,7 +155,7 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		ScrollingDirection = Enum.ScrollingDirection.X,
 		CanvasSize = UDim2.fromOffset(0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.X,
-	}, panel) :: ScrollingFrame
+	}, panel)
 	make("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
 		Padding = UDim.new(0, 5),
@@ -181,7 +168,7 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		Position = UDim2.fromOffset(10, 86),
 		Size = UDim2.new(1, -20, 1, -96),
 		BackgroundTransparency = 1,
-	}, panel) :: Frame
+	}, panel)
 
 	local self = setmetatable({
 		gui = gui,
@@ -195,19 +182,18 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		toggleKey = toggleKey,
 		orchestrator = orchestrator,
 		activeTab = "",
-		tabs = {} :: { TabDef },
-		tabButtons = {} :: { [string]: TextButton },
-		pages = {} :: { [string]: ScrollingFrame },
-		refreshers = {} :: { () -> () },
-		connections = {} :: { RBXScriptConnection },
-		settingsBtn = nil :: TextButton?,
-		tickerThread = nil :: thread?,
+		tabs = {},
+		tabButtons = {},
+		pages = {},
+		refreshers = {},
+		connections = {},
+		settingsBtn = nil,
+		tickerThread = nil,
 		running = true,
 	}, AutoHub)
 
-	-- Drag support on header
 	local dragging = false
-	local dragStart = Vector2.zero
+	local dragStart = Vector2.new(0, 0)
 	local startPos = panel.Position
 	table.insert(self.connections, header.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -231,7 +217,6 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		end
 	end))
 
-	-- Settings header shortcut button
 	local function mountSettingsHeaderBtn()
 		local settingsGui = PlayerGui:FindFirstChild("Settings")
 		local holder = settingsGui and settingsGui:FindFirstChild("Holder")
@@ -257,7 +242,7 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 			TextSize = 24,
 			TextColor3 = PALETTE.TextMain,
 			ZIndex = 9,
-		}, sHeader) :: TextButton
+		}, sHeader)
 		make("UICorner", { CornerRadius = UDim.new(0, 10) }, btn)
 		make("UIStroke", { Color = PALETTE.Accent, Thickness = 2 }, btn)
 		self.settingsBtn = btn
@@ -272,10 +257,12 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 			self:setOpen(true)
 		end))
 	end
-	mountSettingsHeaderBtn()
+	pcall(mountSettingsHeaderBtn)
 	table.insert(self.connections, PlayerGui.ChildAdded:Connect(function(child)
 		if child.Name == "Settings" then
-			task.delay(0.2, mountSettingsHeaderBtn)
+			task.delay(0.2, function()
+				pcall(mountSettingsHeaderBtn)
+			end)
 		end
 	end))
 
@@ -296,16 +283,27 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 		end))
 	end
 
-	-- 1-second live header countdown & periodic UI refresh
 	self.tickerThread = task.spawn(function()
 		while self.running do
 			if self.orchestrator then
-				local raidOn, raidSec = self.orchestrator:getRaidCountdown()
-				local candyOn, candySec = self.orchestrator:getCandyCountdown()
-				local rTxt = if raidOn then ("RAID NOW " .. Utils.fmtTime(raidSec)) else ("Raid " .. Utils.fmtTime(raidSec))
-				local cTxt = if candyOn then ("CANDY " .. Utils.fmtTime(candySec)) else ("Candy " .. Utils.fmtTime(candySec))
-				self.tickerLbl.Text = rTxt .. " · " .. cTxt
-				self.tickerLbl.TextColor3 = if raidOn then PALETTE.OffBright elseif candyOn then PALETTE.Pink else PALETTE.Gold
+				local okT, raidOn, raidSec = pcall(function()
+					return self.orchestrator:getRaidCountdown()
+				end)
+				local okC, candyOn, candySec = pcall(function()
+					return self.orchestrator:getCandyCountdown()
+				end)
+				if okT and okC then
+					local rTxt = raidOn and ("RAID NOW " .. Utils.fmtTime(raidSec)) or ("Raid " .. Utils.fmtTime(raidSec))
+					local cTxt = candyOn and ("CANDY " .. Utils.fmtTime(candySec)) or ("Candy " .. Utils.fmtTime(candySec))
+					self.tickerLbl.Text = rTxt .. " · " .. cTxt
+					if raidOn then
+						self.tickerLbl.TextColor3 = PALETTE.OffBright
+					elseif candyOn then
+						self.tickerLbl.TextColor3 = PALETTE.Pink
+					else
+						self.tickerLbl.TextColor3 = PALETTE.Gold
+					end
+				end
 			end
 			if self.panel.Visible then
 				self:refresh()
@@ -317,22 +315,22 @@ function AutoHub.new(opts: { guiName: string?, title: string?, toggleKey: Enum.K
 	return self
 end
 
-function AutoHub:setOpen(isOpen: boolean)
+function AutoHub:setOpen(isOpen)
 	self.panel.Visible = isOpen
 	if isOpen then
 		self:refresh()
 	end
 end
 
-function AutoHub:selectTab(tabId: string)
+function AutoHub:selectTab(tabId)
 	self.activeTab = tabId
 	for id, page in pairs(self.pages) do
 		page.Visible = (id == tabId)
 	end
 	for id, btn in pairs(self.tabButtons) do
 		local isSel = (id == tabId)
-		btn.BackgroundColor3 = if isSel then PALETTE.AccentDim else PALETTE.Card
-		btn.TextColor3 = if isSel then PALETTE.TextMain else PALETTE.TextSub
+		btn.BackgroundColor3 = isSel and PALETTE.AccentDim or PALETTE.Card
+		btn.TextColor3 = isSel and PALETTE.TextMain or PALETTE.TextSub
 	end
 end
 
@@ -342,15 +340,16 @@ function AutoHub:refresh()
 	end
 	local count = 0
 	for _, tab in ipairs(self.tabs) do
-		if tab.isActive() then
-			count += 1
+		local ok, active = pcall(tab.isActive)
+		if ok and active then
+			count = count + 1
 		end
 	end
 	self.badge.Visible = count > 0
 	self.badge.Text = tostring(count) .. " ON"
 end
 
-function AutoHub:addTab(def: TabDef)
+function AutoHub:addTab(def)
 	local make = Utils.make
 	table.insert(self.tabs, def)
 	local tabCount = #self.tabs
@@ -366,7 +365,7 @@ function AutoHub:addTab(def: TabDef)
 		Text = " " .. def.label .. " ",
 		TextSize = 11,
 		TextColor3 = PALETTE.TextSub,
-	}, self.tabBar) :: TextButton
+	}, self.tabBar)
 	make("UICorner", { CornerRadius = UDim.new(0, 8) }, btn)
 	make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, btn)
 	self.tabButtons[def.id] = btn
@@ -380,7 +379,7 @@ function AutoHub:addTab(def: TabDef)
 		ScrollBarThickness = 3,
 		CanvasSize = UDim2.fromOffset(0, 0),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	}, self.body) :: ScrollingFrame
+	}, self.body)
 	make("UIListLayout", {
 		Padding = UDim.new(0, 7),
 		SortOrder = Enum.SortOrder.LayoutOrder,
@@ -388,10 +387,14 @@ function AutoHub:addTab(def: TabDef)
 	make("UIPadding", { PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 6) }, page)
 	self.pages[def.id] = page
 
-	local refresher = def.mount(page, PALETTE, function()
+	local okMount, refresher = pcall(def.mount, page, PALETTE, function()
 		self:refresh()
 	end)
-	table.insert(self.refreshers, refresher)
+	if okMount and type(refresher) == "function" then
+		table.insert(self.refreshers, refresher)
+	else
+		warn("[AutoHub v3.1] Tab mount error (" .. tostring(def.id) .. "): " .. tostring(refresher))
+	end
 
 	table.insert(self.connections, btn.Activated:Connect(function()
 		self:selectTab(def.id)
