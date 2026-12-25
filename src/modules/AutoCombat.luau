@@ -335,7 +335,7 @@ function AutoCombat:findLoadedPlanet(preferId)
 	return bestP, bestId, bestC, bestR
 end
 
-function AutoCombat:raycastPlanetRock(center, radius, includeDrones)
+function AutoCombat:raycastPlanetRock(center, radius, includeDrones, preferDir)
 	local planets = workspace:FindFirstChild("Planets")
 	local filter = { workspace.Terrain }
 	if planets then
@@ -352,7 +352,9 @@ function AutoCombat:raycastPlanetRock(center, radius, includeDrones)
 
 	local _, _, hrp = Utils.getCharParts()
 	local approachDir = Vector3.new(0, 0.35, 1).Unit
-	if hrp then
+	if typeof(preferDir) == "Vector3" and preferDir.Magnitude > 0.01 then
+		approachDir = preferDir.Unit
+	elseif hrp then
 		local delta = hrp.Position - center
 		if delta.Magnitude > 4 then
 			approachDir = delta.Unit

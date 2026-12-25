@@ -33,7 +33,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v5.1] Starting Destroy Planets Auto Hub (Snow Blast Fast M1-Only)...")
+print("[AutoHub v5.2] Starting Destroy Planets Auto Hub (Auto Infinite Solo + Gas/Pulse Dodge)...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -75,7 +75,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v5.1",
+	title = "Auto Hub v5.2",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,

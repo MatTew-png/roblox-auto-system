@@ -21,6 +21,7 @@ Orchestrator.PRIORITY = {
 	ROLL = 60,
 	CANDY = 80,
 	RAID = 100,
+	INFINITE = 110,
 }
 
 local SHIP_OWNERS = {
@@ -32,6 +33,7 @@ local SPACE_OWNERS = {
 	Combat = true,
 	Raid = true,
 	CandyCrash = true,
+	Infinite = true,
 }
 
 function Orchestrator.new()
@@ -624,11 +626,14 @@ function Orchestrator:getGoalSnapshot()
 	local activeLabel = self.currentGoalLabel
 	local pct = 0
 
-	if self.activeOwner == "Raid" then
+	if self.activeOwner == "Infinite" then
+		activeLabel = "♾️ Infinite Mode (Solo) กำลังลุยเวฟ"
+		pct = 100
+	elseif self.activeOwner == "Raid" then
 		activeLabel = "🔥 Raid Boss (:00) กำลังตีบอส"
 		pct = 100
 	elseif self.activeOwner == "CandyCrash" then
-		activeLabel = "🍬 Candy Event (:15) ฟาร์มลูปถอย 2 ขั้น"
+		activeLabel = "❄️ Snow Blast (:15) ฟาร์มดาวง่าย M1 ล้วน"
 		pct = 100
 	elseif self.activeOwner == "RollCollect" then
 		activeLabel = "🎲 กำลังเก็บผลสุ่ม Core Reactor"
