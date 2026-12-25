@@ -20,7 +20,7 @@ local DEFAULT_CONFIG = {
 	AUTO_REWARDS = true,
 	AUTO_UPGRADE_TREE = true,
 	AUTO_SHIP_UPGRADE = true,
-	POLL_INTERVAL = 2.5,
+	POLL_INTERVAL = 1.6,
 }
 
 local UPGRADE_PRIORITY = {
@@ -128,26 +128,87 @@ function AutoEconomy:tryClaimQuests()
 	if not self.config.AUTO_QUESTS or not questAction then
 		return false
 	end
-	local waiting = tonumber(LocalPlayer:GetAttribute("QuestsWaiting")) or 0
-	if waiting > 0 then
-		local ok, res = pcall(function()
-			return questAction:InvokeServer("All")
-		end)
-		if ok and type(res) == "table" and res.Ok then
-			self.claimsTotal = self.claimsTotal + 1
-			self:setStatus("เก็บเควสสำเร็จ ✓")
-			return true
+
+	local qc = Utils.getShared("QuestConfig")
+	local claimedAny = false
+
+	-- Drain loop: claims ALL ready tasks + Chapter Chests back-to-back (never leaves quests hanging!)
+	for _ = 1, 8 do
+		local didThisPass = false
+		local hasReadyTask = false
+		local allTasksClaimed = false
+		local readyIndices = {}
+
+		if qc and qc.State and qc.Chapters then
+			local okS, chIdx, claimed = pcall(qc.State, LocalPlayer)
+			local chapter = (okS and type(chIdx) == "number") and qc.Chapters[chIdx] or nil
+			if chapter and type(chapter.Tasks) == "table" and type(claimed) == "table" then
+				local totalTasks = #chapter.Tasks
+				local claimedCount = 0
+				for idx, taskDef in ipairs(chapter.Tasks) do
+					local tIdx = taskDef.Index or idx
+					if claimed[tIdx] then
+						claimedCount = claimedCount + 1
+					else
+						local inTurn = (not qc.InTurn) or qc.InTurn(tIdx, claimed)
+						local isDone = qc.IsDone and qc.IsDone(LocalPlayer, taskDef) or false
+						if inTurn and isDone then
+							hasReadyTask = true
+							table.insert(readyIndices, tIdx)
+						end
+					end
+				end
+				if totalTasks > 0 and claimedCount >= totalTasks then
+					allTasksClaimed = true
+				end
+			end
 		end
-		local okC, resC = pcall(function()
-			return questAction:InvokeServer("Chest")
-		end)
-		if okC and type(resC) == "table" and resC.Ok then
-			self.claimsTotal = self.claimsTotal + 1
-			self:setStatus("เปิดกล่อง Chapter เควสสำเร็จ ✓")
-			return true
+
+		local waiting = tonumber(LocalPlayer:GetAttribute("QuestsWaiting")) or 0
+
+		if hasReadyTask or waiting > 0 then
+			local okA, resA = pcall(function()
+				return questAction:InvokeServer("All")
+			end)
+			if okA and type(resA) == "table" and resA.Ok then
+				self.claimsTotal = self.claimsTotal + 1
+				self:setStatus("รับเควสทั้งหมดสำเร็จ ✓")
+				claimedAny = true
+				didThisPass = true
+			else
+				for _, tIdx in ipairs(readyIndices) do
+					local okT, resT = pcall(function()
+						return questAction:InvokeServer("Claim", tIdx)
+					end)
+					if okT and type(resT) == "table" and resT.Ok then
+						self.claimsTotal = self.claimsTotal + 1
+						self:setStatus(string.format("รับเควส #%d สำเร็จ ✓", tIdx))
+						claimedAny = true
+						didThisPass = true
+					end
+				end
+			end
 		end
+
+		if allTasksClaimed or waiting > 0 then
+			local okC, resC = pcall(function()
+				return questAction:InvokeServer("Chest")
+			end)
+			if okC and type(resC) == "table" and resC.Ok then
+				self.claimsTotal = self.claimsTotal + 1
+				self:setStatus("เปิดกล่อง Chapter เควสสำเร็จ ✓")
+				claimedAny = true
+				didThisPass = true
+			end
+		end
+
+		if not didThisPass then
+			break
+		end
+		task.wait(0.22)
 	end
-	return false
+
+	return claimedAny
 end
 
 function AutoEconomy:tryClaimAchievements()

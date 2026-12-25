@@ -284,7 +284,9 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 	return function()
 		local cleared, total = self.orch:getPlanetProgress()
 		local curPid = self.orch:getCurrentPlanetId() or "-"
-		topLbl.Text = string.format("Planet: %s · Cleared: %d/%d · Rank %d", curPid, cleared, total, self.orch:getRank())
+		local wId, hasM, curM, capM = self.orch:getEquippedMasteryInfo()
+		local mTxt = hasM and string.format("%s M%d/%d", wId, curM, capM) or wId
+		topLbl.Text = string.format("Planet: %s (%d/%d) · Rank %d · %s", curPid, cleared, total, self.orch:getRank(), mTxt)
 		midLbl.Text = string.format(
 			"Pwr: %s · Ore: %s · Shards: %s · Candy: %s",
 			Utils.fmtNum(self.orch:getPower()),
@@ -293,10 +295,10 @@ function Dashboard:mountTab(page, palette, onStateChanged)
 			Utils.fmtNum(self.orch:getCandy())
 		)
 		techLbl.Text = string.format(
-			"Reactor Lv.%d/9 · Ship Lv.%d/5 · Lock: %s",
+			"Reactor Lv.%d/9 · Ship Lv.%d/5 · Goal: %s",
 			self.orch:getReactorLevel(),
 			self.orch:getShipLevel(),
-			self.orch:getOwnerLabel()
+			tostring(self.orch.currentGoalLabel or self.orch:getOwnerLabel())
 		)
 		toastLbl.Text = self.toastText
 

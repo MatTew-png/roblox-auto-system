@@ -1,15 +1,11 @@
 --[[
-	AutoCombat Module v3.2 — Forensic Rewrite (Real Planet Positioning + Live-Rock Raycast + Exact Skill Dispatch)
-	- NEVER changes your equipped weapon/Fist (you choose your own weapon!)
-	- Flies & hovers directly outside the planet's live carved rock surface (outside ShipZone, well inside Punch & Weapon reach)
-	- Multi-angle workspace:Raycast against {workspace.Planets, workspace.Terrain} so hits always connect as the planet shrinks to its Core
-	- Exact WeaponClient / FistClient / ActionClient dispatch:
-	  * Resolves WeaponConfig.ById[weapon] & Sukuna Forms[SukunaForm]
-	  * Fires Remotes.Punch ONLY when Fist or style.Punches == true
-	  * Dispatches Pattern.Kind == "Form" / "Haki" / "Clone" as self-cast (planetId="", hrp.Position)
-	  * Dispatches Pattern.Channel (e.g. WorldFlame) with Aim + "Release"
-	  * Dispatches targeted skills with exact RightVector + alternating Tilt
-	  * Dispatches FistSkill ("Haki", "Storm", "Charge" -> "Strike") checking WeaponLevel_Fist
+	AutoCombat Module v3.4 — Smart Skills + Step-Down Mastery Ring + Goal-Driven Combat
+	- Exact WeaponClient unlock check: WeaponMenu.LevelOf(LocalPlayer, weaponId) >= WeaponConfig.AbilityById[ab.Id].Level
+	  (casts ALL unlocked skills #4 -> #3 -> #2 -> #1 properly, never stuck on M1 click!)
+	- Exact FistSkillConfig levels: Strike=Lv2 (Charge=1.0s), Storm=Lv3, Haki=Lv4
+	- Auto Mastery-10 Fast-Farm: if equipped weapon Mastery < 10, rotates through Step-Down Ring (highest-2 down 6 planets, e.g. 8->7->6->5->4->3)
+	- Goal-driven coordination with AutoTrain via Orchestrator:decideGoal() (no blind timer interrupting kills!)
+	- Never switches your equipped weapon!
 ]]
 
 local Players = game:GetService("Players")
@@ -26,11 +22,10 @@ local DEFAULT_CONFIG = {
 	AUTO_TRAVEL = true,
 	TRAVEL_MODE = "Push",
 	AUTO_SKILLS = true,
+	AUTO_MASTERY_FARM = true,
 	AUTO_DASH_PUNCH = true,
 	AUTO_ARTILLERY = true,
-	SMART_CYCLE = true,
-	COMBAT_BURST_SEC = 22,
-	TRAIN_BURST_SEC = 14,
+	SMART_GOAL = true,
 }
 
 local RAY_OFFSETS = {
@@ -69,8 +64,7 @@ function AutoCombat.new(orchestrator, overrides)
 		fistStrikeBusyUntil = 0,
 		channelBusyUntil = 0,
 		skillCooldowns = {},
-		cycleStart = os.clock(),
-		inCombatWindow = true,
+		ringCursor = 1,
 		statusText = "ปิดอยู่",
 		running = false,
 		connections = {},
@@ -88,6 +82,85 @@ function AutoCombat:setStatus(text)
 	end
 end
 
+function AutoCombat:isPlanetAlive(planetId)
+	local planets = workspace:FindFirstChild("Planets")
+	local p = planets and planets:FindFirstChild(planetId)
+	if not p then
+		return nil -- Not loaded in workspace yet (we haven't warped there yet)
+	end
+	if p:GetAttribute("Obliterated") == true then
+		return false
+	end
+	local regrowAt = tonumber(p:GetAttribute("RegrowAt")) or 0
+	if regrowAt > workspace:GetServerTimeNow() then
+		return false
+	end
+	return true
+end
+
+-- Step-Down Rotation Ring helper (shared by both Mastery Fast-Farm & Candy Crash!)
+-- Cycles highest-2 -> highest-3 -> ... -> highest-7 so #1 in ring regrows (~10s) by the time #6 finishes!
+function AutoCombat:runStepDownRingTick(labelPrefix, allowArtillery)
+	local ring = self.orch:getStepDownRing(2, 6)
+	if #ring == 0 then
+		self:setStatus(labelPrefix .. ": ไม่พบรายการดาว")
+		task.wait(0.5)
+		return
+	end
+
+	if self.ringCursor > #ring then
+		self.ringCursor = 1
+	end
+
+	-- Advance cursor past any planet known to be Obliterated / Regrowing
+	local chosen = ring[self.ringCursor]
+	for _ = 1, #ring do
+		local cand = ring[self.ringCursor]
+		local alive = self:isPlanetAlive(cand.Id)
+		if alive ~= false then
+			chosen = cand
+			break
+		end
+		self.ringCursor = (self.ringCursor % #ring) + 1
+	end
+
+	local curPid = self.orch:getCurrentPlanetId()
+	local shipTravel = Utils.getRemote("ShipTravel")
+	if curPid ~= chosen.Id and shipTravel then
+		if (os.clock() - self.lastTravelAt) >= 1.4 then
+			self.lastTravelAt = os.clock()
+			self:setStatus(string.format("%s: วาร์ปไป %s (วงวน %d/%d)...", labelPrefix, tostring(chosen.Name or chosen.Id), self.ringCursor, #ring))
+			pcall(function()
+				shipTravel:InvokeServer(chosen.Id)
+			end)
+			task.wait(0.7)
+			return
+		end
+	end
+
+	local planetObj, pid, center, radius = self:findLoadedPlanet(chosen.Id)
+	if not planetObj or not pid or not center or not radius then
+		-- If our target planet is obliterated/regrowing, immediately rotate to next planet down!
+		if self:isPlanetAlive(chosen.Id) == false and #ring > 1 then
+			self.ringCursor = (self.ringCursor % #ring) + 1
+			task.wait(0.15)
+			return
+		end
+		self:setStatus(string.format("%s: รอดาว %s โหลด...", labelPrefix, tostring(chosen.Name or chosen.Id)))
+		task.wait(0.35)
+		return
+	end
+
+	local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
+	self:positionAtRock(center, radius, hitPos, approachDir)
+	self:fireCombatSuite(pid, hitPos, allowArtillery)
+
+	local hp = tonumber(planetObj:GetAttribute("Health")) or 0
+	local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
+	local pct = math.clamp((hp / math.max(1, hpMax)) * 100, 0, 100)
+	self:setStatus(string.format("%s: %s (HP %.0f%% · วงวน %d/%d)", labelPrefix, tostring(chosen.Name or pid), pct, self.ringCursor, #ring))
+end
+
 function AutoCombat:getDesiredPlanet()
 	local _, _, highestUnlocked, nextUnoblit, bestByPower = self.orch:getPlanetProgress()
 	local pc = Utils.getShared("PlanetConfig")
@@ -95,7 +168,6 @@ function AutoCombat:getDesiredPlanet()
 	local power = self.orch:getPower()
 
 	if self.config.TRAVEL_MODE == "Push" then
-		-- Push next un-obliterated planet if Power is at least 25% of its Recommended Power (or always if no lower match)
 		if nextUnoblit then
 			local rec = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
 			if power >= rec * 0.25 or not bestByPower then
@@ -171,7 +243,6 @@ function AutoCombat:findLoadedPlanet(preferId)
 	return bestP, bestId, bestC, bestR
 end
 
--- Real Raycast against live carvable planet voxels (follows planet surface inward to Core!)
 function AutoCombat:raycastPlanetRock(center, radius, includeDrones)
 	local planets = workspace:FindFirstChild("Planets")
 	local filter = { workspace.Terrain }
@@ -199,7 +270,6 @@ function AutoCombat:raycastPlanetRock(center, radius, includeDrones)
 	local castOrigin = center + approachDir * (radius + 60)
 	local castLen = radius * 2.2 + 120
 
-	-- Try direct center ray first, then 6 slight angles in case center was carved hollow
 	for _, off in ipairs(RAY_OFFSETS) do
 		local target = center + off * (radius * 0.55)
 		local dir = (target - castOrigin)
@@ -213,12 +283,17 @@ function AutoCombat:raycastPlanetRock(center, radius, includeDrones)
 		end
 	end
 
-	-- Fallback: surface point on planet facing us (or center if near Core)
-	local fallbackHit = center + approachDir * math.max(4, radius * 0.45)
+	-- Top-down secondary probe if side was carved hollow
+	local topOrigin = center + Vector3.new(0, radius + 60, 0)
+	local topRes = workspace:Raycast(topOrigin, Vector3.new(0, -1, 0) * castLen, self.rayParams)
+	if topRes and topRes.Position and (topRes.Position - center).Magnitude <= radius + 40 then
+		return topRes.Position, Vector3.new(0, 1, 0)
+	end
+
+	local fallbackHit = center + approachDir * math.max(4, radius * 0.40)
 	return fallbackHit, approachDir
 end
 
--- Hover directly outside the live rock surface (well inside Punch + Weapon range, outside ShipZone)
 function AutoCombat:positionAtRock(center, radius, hitPos, approachDir)
 	local hoverDist = math.clamp(radius * 0.22, 18, 36)
 	local outDir = (hitPos - center)
@@ -234,7 +309,7 @@ end
 
 function AutoCombat:getActiveWeaponStyle()
 	local curWeapon = LocalPlayer:GetAttribute("Weapon")
-	if type(curWeapon) ~= "string" then
+	if type(curWeapon) ~= "string" or curWeapon == "" then
 		return nil, nil
 	end
 	local wc = Utils.getShared("WeaponConfig")
@@ -245,7 +320,6 @@ function AutoCombat:getActiveWeaponStyle()
 	if not def then
 		return curWeapon, nil
 	end
-	-- Exact WeaponClient Sukuna Forms resolution
 	if def.Forms then
 		local formIdx = tonumber(LocalPlayer:GetAttribute("SukunaForm")) or 1
 		local formDef = def.Forms[formIdx]
@@ -256,7 +330,7 @@ function AutoCombat:getActiveWeaponStyle()
 	return curWeapon, def
 end
 
-function AutoCombat:fireCombatSuite(planetId, hitPos)
+function AutoCombat:fireCombatSuite(planetId, hitPos, allowArtillery)
 	local now = os.clock()
 	local serverNow = workspace:GetServerTimeNow()
 	local char, _, hrp = Utils.getCharParts()
@@ -284,7 +358,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 
 	local weaponId, styleDef = self:getActiveWeaponStyle()
 
-	-- 1. Legal Punch Cadence (ONLY when Fist or styleDef.Punches == true, exact ActionClient rule!)
+	-- 1. Legal Punch Cadence (ONLY when Fist or styleDef.Punches == true)
 	local shouldPunch = (weaponId == nil) or (styleDef ~= nil and styleDef.Punches == true)
 	if shouldPunch then
 		local trainConfig = Utils.getShared("TrainConfig")
@@ -300,64 +374,60 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 		end
 	end
 
-	-- 2. Fist Skills (when user has Fist equipped: Weapon == nil)
+	-- 2. Fist Skills (exact FistSkillConfig: Strike=Lv2 Charge=1s, Storm=Lv3, Haki=Lv4)
 	if self.config.AUTO_SKILLS and weaponId == nil then
 		local fistSkill = Utils.getRemote("FistSkill")
 		local fsc = Utils.getShared("FistSkillConfig")
 		if fistSkill then
 			local fistLv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_Fist")) or 1
-			local lvById = (fsc and fsc.LevelById) or { Haki = 2, Storm = 3, Strike = 4 }
+			local lvById = (fsc and fsc.LevelById) or { Strike = 2, Storm = 3, Haki = 4 }
 			local byId = (fsc and fsc.ById) or {}
 			local fistBusy = tonumber(char:GetAttribute("FistBusy")) or 0
 
 			if now >= fistBusy and now >= self.fistStrikeBusyUntil then
-				-- Haki (x2.5 buff)
-				local hakiReq = tonumber(lvById.Haki) or 2
+				local hakiReq = tonumber(lvById.Haki) or 4
 				local hakiUntil = tonumber(LocalPlayer:GetAttribute("HakiUntil")) or 0
-				local hakiCd = ((byId.Haki and byId.Haki.Cooldown) or 35) * cdMult
+				local hakiCd = ((byId.Haki and byId.Haki.Cooldown) or 120) * cdMult
+
+				local stormReq = tonumber(lvById.Storm) or 3
+				local stormCd = ((byId.Storm and byId.Storm.Cooldown) or 24) * cdMult
+
+				local strikeReq = tonumber(lvById.Strike) or 2
+				local strikeCd = ((byId.Strike and byId.Strike.Cooldown) or 18) * cdMult
+				local chargeTime = (fsc and fsc.Strike and fsc.Strike.Charge) or 1.0
+
 				if fistLv >= hakiReq and hakiUntil <= serverNow + 1 and (now - (self.skillCooldowns["Fist_Haki"] or 0)) >= hakiCd then
 					self.skillCooldowns["Fist_Haki"] = now
 					pcall(function()
 						fistSkill:FireServer("Haki")
 					end)
-				else
-					-- Storm
-					local stormReq = tonumber(lvById.Storm) or 3
-					local stormCd = ((byId.Storm and byId.Storm.Cooldown) or 14) * cdMult
-					if fistLv >= stormReq and (now - (self.skillCooldowns["Fist_Storm"] or 0)) >= stormCd then
-						self.skillCooldowns["Fist_Storm"] = now
-						pcall(function()
-							fistSkill:FireServer("Storm", planetId, hitPos)
-						end)
-					else
-						-- Strike (Charge -> Strike)
-						local strikeReq = tonumber(lvById.Strike) or 4
-						local strikeCd = ((byId.Strike and byId.Strike.Cooldown) or 10) * cdMult
-						local chargeTime = (byId.Strike and byId.Strike.Charge) or 0.65
-						if fistLv >= strikeReq and (now - (self.skillCooldowns["Fist_Strike"] or 0)) >= strikeCd then
-							self.skillCooldowns["Fist_Strike"] = now
-							self.fistStrikeBusyUntil = now + chargeTime + 0.4
-							pcall(function()
-								fistSkill:FireServer("Charge")
-							end)
-							task.delay(chargeTime, function()
-								if self.running then
-									local fs = Utils.getRemote("FistSkill")
-									if fs then
-										pcall(function()
-											fs:FireServer("Strike", planetId, hitPos)
-										end)
-									end
-								end
-							end)
+				elseif fistLv >= stormReq and (now - (self.skillCooldowns["Fist_Storm"] or 0)) >= stormCd then
+					self.skillCooldowns["Fist_Storm"] = now
+					pcall(function()
+						fistSkill:FireServer("Storm", planetId, hitPos)
+					end)
+				elseif fistLv >= strikeReq and (now - (self.skillCooldowns["Fist_Strike"] or 0)) >= strikeCd then
+					self.skillCooldowns["Fist_Strike"] = now
+					self.fistStrikeBusyUntil = now + chargeTime + 0.45
+					pcall(function()
+						fistSkill:FireServer("Charge")
+					end)
+					task.delay(chargeTime, function()
+						if self.running then
+							local fs = Utils.getRemote("FistSkill")
+							if fs then
+								pcall(function()
+									fs:FireServer("Strike", planetId, hitPos)
+								end)
+							end
 						end
-					end
+					end)
 				end
 			end
 		end
 	end
 
-	-- 3. Equipped Weapon Skills (exact WeaponClient contract — works for ALL weapons including Sukuna!)
+	-- 3. Equipped Weapon Skills (EXACT WeaponClient L2123 check: WeaponMenu.LevelOf >= WeaponConfig.AbilityById[ab.Id].Level!)
 	if self.config.AUTO_SKILLS and weaponId ~= nil and styleDef and type(styleDef.Abilities) == "table" and now >= self.channelBusyUntil then
 		local weaponUse = Utils.getRemote("WeaponUse")
 		local weaponAim = Utils.getRemote("WeaponAim")
@@ -365,21 +435,30 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 		local weaponConfig = Utils.getShared("WeaponConfig")
 
 		if weaponUse then
-			local skillsOwned = #styleDef.Abilities
-			if weaponMenu and weaponMenu.SkillsOwned then
-				local okS, valS = pcall(weaponMenu.SkillsOwned, LocalPlayer, weaponId)
-				if okS and type(valS) == "number" then
-					skillsOwned = math.max(1, valS)
+			local styleId = styleDef.Id or weaponId
+			local playerLv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. tostring(styleId))) or 1
+			if weaponMenu and weaponMenu.LevelOf then
+				local okL, valL = pcall(weaponMenu.LevelOf, LocalPlayer, styleId)
+				if okL and type(valL) == "number" then
+					playerLv = valL
 				end
 			end
 
-			-- Cast higher-index (stronger cooldown) skills first, then fall back to Slot 1 M1 attack!
-			local maxIdx = math.min(skillsOwned, #styleDef.Abilities)
-			for idx = maxIdx, 1, -1 do
+			-- Cast strongest unlocked abilities first (reverse order: Slot 4 -> 3 -> 2 -> 1)!
+			for idx = #styleDef.Abilities, 1, -1 do
 				local ab = styleDef.Abilities[idx]
 				if type(ab) == "table" and type(ab.Id) == "string" then
+					local abMeta = (weaponConfig and weaponConfig.AbilityById) and weaponConfig.AbilityById[ab.Id] or nil
+					local reqLevel = (abMeta and tonumber(abMeta.Level)) or tonumber(ab.Level) or idx
 					local formOk = (ab.Form == nil) or (LocalPlayer:GetAttribute("SukunaForm") == ab.Form)
-					if formOk then
+
+					-- Special Sukuna MalevolentShrine check (requires SukunaGrade == 6)
+					local gradeOk = true
+					if ab.Id == "MalevolentShrine" and (tonumber(LocalPlayer:GetAttribute("SukunaGrade")) or 0) < 6 then
+						gradeOk = false
+					end
+
+					if playerLv >= reqLevel and formOk and gradeOk then
 						local cdKey = ab.CooldownKey or ab.Id
 						local readyAt = 0
 						if type(ab.ReadyAttribute) == "string" then
@@ -389,16 +468,16 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 						if ab.SmallCooldown and LocalPlayer:GetAttribute("TitanForm") ~= true then
 							baseSkillCd = tonumber(ab.SmallCooldown) or baseSkillCd
 						end
-						local effCd = math.max(0.25, baseSkillCd * cdMult)
+						-- Apply Cooldown upgrade multiplier (Attack multiplier applies to M1 click slot 1 when not Punches)
+						local mult = (idx == 1 and not styleDef.Punches) and atkMult or cdMult
+						local effCd = math.max(0.22, baseSkillCd * mult)
 						local localReady = (now - (self.skillCooldowns[cdKey] or 0)) >= effCd
 
 						if serverNow >= readyAt and localReady then
 							local pat = type(ab.Pattern) == "table" and ab.Pattern or {}
 							local kind = pat.Kind
 
-							-- Self-cast patterns: Form / Haki / Clone
 							if kind == "Form" then
-								-- Avoid re-toggling TitanForm off if already transformed
 								if not (weaponId == "Titan" and LocalPlayer:GetAttribute("TitanForm") == true) then
 									self.skillCooldowns[cdKey] = now
 									pcall(function()
@@ -423,7 +502,6 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 									break
 								end
 							else
-								-- Targeted ability (Cut, Web, Dice, Beam, Volley, Ray, Channel, etc.)
 								local rightVec = baseRight
 								if ab.Tilt then
 									self.tiltSign = -self.tiltSign
@@ -434,7 +512,6 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 									weaponUse:FireServer(ab.Id, planetId, hitPos, rightVec)
 								end)
 
-								-- Channel skill (e.g. WorldFlame): aim briefly then release cleanly
 								if pat.Channel then
 									local dur = math.clamp((tonumber(pat.Start) or 0.3) + (tonumber(pat.Duration) or 2.0), 0.8, 3.5)
 									self.channelBusyUntil = now + dur
@@ -466,7 +543,7 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 		end
 	end
 
-	-- 4. Dash Punch burst (when hovering at planet)
+	-- 4. Dash Punch burst
 	local dashPunch = Utils.getRemote("DashPunch")
 	if self.config.AUTO_DASH_PUNCH and dashPunch and (now - self.lastDashAt) >= 7.5 then
 		self.lastDashAt = now
@@ -488,8 +565,8 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 		end)
 	end
 
-	-- 5. Ship Orbital Cannon (Lv 3+) & Twin Turrets (Lv 5)
-	if self.config.AUTO_ARTILLERY and (now - self.lastArtilleryAt) >= 5.0 then
+	-- 5. Ship Artillery (skipped during Mastery farm because auto/cannon/turret kills don't award Mastery!)
+	if allowArtillery ~= false and self.config.AUTO_ARTILLERY and (now - self.lastArtilleryAt) >= 5.0 then
 		self.lastArtilleryAt = now
 		local ship = Utils.getMyShip()
 		local shipLv = self.orch:getShipLevel()
@@ -514,24 +591,6 @@ function AutoCombat:fireCombatSuite(planetId, hitPos)
 	end
 end
 
-function AutoCombat:shouldYieldToTrain()
-	if not self.config.SMART_CYCLE then
-		return false
-	end
-	local trainMod = self.orch.modules["train"]
-	if not trainMod or not trainMod:isEnabled() then
-		return false
-	end
-	local now = os.clock()
-	local elapsed = now - self.cycleStart
-	local limit = self.inCombatWindow and self.config.COMBAT_BURST_SEC or self.config.TRAIN_BURST_SEC
-	if elapsed >= limit then
-		self.inCombatWindow = not self.inCombatWindow
-		self.cycleStart = now
-	end
-	return not self.inCombatWindow
-end
-
 function AutoCombat:stepLoop()
 	if not self.config.ENABLED then
 		self.orch:release("Combat")
@@ -545,12 +604,16 @@ function AutoCombat:stepLoop()
 		return
 	end
 
-	if self:shouldYieldToTrain() then
-		self.orch:release("Combat")
-		local rem = math.max(0, self.config.TRAIN_BURST_SEC - (os.clock() - self.cycleStart))
-		self:setStatus(string.format("สลับให้ซ้อมหมัด (%.0fs)", rem))
-		task.wait(0.4)
-		return
+	-- Goal-driven arbitration with AutoTrain
+	local goal, goalPlanet = "Combat", nil
+	if self.config.SMART_GOAL then
+		goal, goalPlanet = self.orch:decideGoal()
+		if goal == "Train" then
+			self.orch:release("Combat")
+			self:setStatus("พักให้ซ้อมหมัด: " .. tostring(self.orch.currentGoalLabel))
+			task.wait(0.45)
+			return
+		end
 	end
 
 	if not self.orch:claim("Combat", self.orch.PRIORITY.COMBAT) then
@@ -558,23 +621,29 @@ function AutoCombat:stepLoop()
 		return
 	end
 
-	-- Make sure we are NOT stuck on TrainingBar before attacking
 	self.orch:stopTrainingSafely()
 	self.orch:equipStoneFor("Combat")
 
-	-- Travel to target planet if Auto Travel is enabled
-	local desired = self:getDesiredPlanet()
+	-- Mastery Fast-Farm Mode: uses the exact same Step-Down Rotation Ring (highest-2..highest-7)!
+	if goal == "Mastery" then
+		local wId, _, curM, capM = self.orch:getEquippedMasteryInfo()
+		self:runStepDownRingTick(string.format("🔥 Mastery %s (%d/%d)", wId, curM, capM), false)
+		task.wait(0.16)
+		return
+	end
+
+	local desired = goalPlanet or self:getDesiredPlanet()
 	local curPid = self.orch:getCurrentPlanetId()
 	local shipTravel = Utils.getRemote("ShipTravel")
 	if self.config.AUTO_TRAVEL and desired and desired.Id and curPid ~= desired.Id and shipTravel then
 		local now = os.clock()
-		if (now - self.lastTravelAt) >= 4.0 then
+		if (now - self.lastTravelAt) >= 3.5 then
 			self.lastTravelAt = now
 			self:setStatus("กำลังวาร์ปยานไปดาว " .. tostring(desired.Name or desired.Id) .. "...")
 			pcall(function()
 				shipTravel:InvokeServer(desired.Id)
 			end)
-			task.wait(1.0)
+			task.wait(0.9)
 			return
 		end
 	end
@@ -587,10 +656,9 @@ function AutoCombat:stepLoop()
 		return
 	end
 
-	-- Raycast live rock surface + hover right in front of the rock so server accepts 100% of hits & skills!
 	local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
 	self:positionAtRock(center, radius, hitPos, approachDir)
-	self:fireCombatSuite(pid, hitPos)
+	self:fireCombatSuite(pid, hitPos, true)
 
 	local hp = tonumber(planetObj:GetAttribute("Health")) or 0
 	local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
@@ -606,9 +674,8 @@ function AutoCombat:setEnabled(nextState)
 		self.orch:release("Combat")
 		self:setStatus("ปิดอยู่")
 	else
-		self.cycleStart = os.clock()
-		self.inCombatWindow = true
-		self:setStatus("กำลังบินไปประชิดดาว...")
+		self.ringCursor = 1
+		self:setStatus("กำลังประเมินเป้าหมายตีดาว...")
 	end
 	if self.onChangeCallback then
 		self.onChangeCallback()
@@ -625,7 +692,7 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 
 	local card = make("Frame", {
 		LayoutOrder = 1,
-		Size = UDim2.new(1, 0, 0, 56),
+		Size = UDim2.new(1, 0, 0, 58),
 		BackgroundColor3 = palette.Card,
 		BorderSizePixel = 0,
 	}, page)
@@ -637,7 +704,7 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		Position = UDim2.fromOffset(10, 6),
 		Size = UDim2.new(1, -20, 0, 16),
 		Font = Enum.Font.GothamBold,
-		Text = "Target: - · Weapon: Fist (เลือกเอง)",
+		Text = "Target: - · Mastery: -",
 		TextSize = 11,
 		TextColor3 = palette.Gold,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -646,7 +713,7 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 
 	local statusLbl = make("TextLabel", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(10, 26),
+		Position = UDim2.fromOffset(10, 27),
 		Size = UDim2.new(1, -20, 0, 22),
 		Font = Enum.Font.GothamBold,
 		Text = self.statusText,
@@ -679,34 +746,30 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r2)
 	local skillBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r2)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, skillBtn)
-	local dashBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r2)
-	make("UICorner", { CornerRadius = UDim.new(0, 6) }, dashBtn)
+	local masteryBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r2)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, masteryBtn)
 
 	local r3 = make("Frame", { LayoutOrder = 5, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
 	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r3)
-	local artBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r3)
+	local dashBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r3)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, dashBtn)
+	local artBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r3)
 	make("UICorner", { CornerRadius = UDim.new(0, 6) }, artBtn)
-	local returnBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.5, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยานตอนนี้", TextSize = 11, TextColor3 = palette.TextMain }, r3)
-	make("UICorner", { CornerRadius = UDim.new(0, 6) }, returnBtn)
 
-	local cycleBtn = make("TextButton", {
-		LayoutOrder = 6,
-		Size = UDim2.new(1, 0, 0, 28),
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-		TextColor3 = palette.TextMain,
-	}, page)
-	make("UICorner", { CornerRadius = UDim.new(0, 6) }, cycleBtn)
+	local r4 = make("Frame", { LayoutOrder = 6, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, page)
+	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r4)
+	local goalBtn = make("TextButton", { LayoutOrder = 1, Size = UDim2.new(0.64, -3, 1, 0), BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = palette.TextMain }, r4)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, goalBtn)
+	local returnBtn = make("TextButton", { LayoutOrder = 2, Size = UDim2.new(0.36, -3, 1, 0), BackgroundColor3 = palette.BtnAlt, BorderSizePixel = 0, Font = Enum.Font.GothamBold, Text = "🚀 กลับยาน", TextSize = 11, TextColor3 = palette.TextMain }, r4)
+	make("UICorner", { CornerRadius = UDim.new(0, 6) }, returnBtn)
 
 	make("TextLabel", {
 		LayoutOrder = 7,
-		Size = UDim2.new(1, 0, 0, 34),
+		Size = UDim2.new(1, 0, 0, 36),
 		BackgroundTransparency = 1,
 		TextWrapped = true,
 		Font = Enum.Font.Gotham,
-		Text = "บินประชิดผิวดาวจริง + ยิง Raycast ตามแกนดาว + กดสกิลอาวุธที่คุณสวมอยู่ให้ครบทุกช่อง (ไม่สลับอาวุธของคุณ)",
+		Text = "กดสกิลครบทุกช่องตามเลเวลปลดจริง + ถ้า Mastery < 10 จะวนดาวถอย 2 ขั้น (เช่น 8→7→6→5→4→3) จนเต็ม 10 ให้ก่อน",
 		TextSize = 10,
 		TextColor3 = palette.TextSub,
 	}, page)
@@ -728,6 +791,10 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		self.config.AUTO_SKILLS = not self.config.AUTO_SKILLS
 		onStateChanged()
 	end))
+	table.insert(self.connections, masteryBtn.Activated:Connect(function()
+		self.config.AUTO_MASTERY_FARM = not self.config.AUTO_MASTERY_FARM
+		onStateChanged()
+	end))
 	table.insert(self.connections, dashBtn.Activated:Connect(function()
 		self.config.AUTO_DASH_PUNCH = not self.config.AUTO_DASH_PUNCH
 		onStateChanged()
@@ -736,22 +803,20 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		self.config.AUTO_ARTILLERY = not self.config.AUTO_ARTILLERY
 		onStateChanged()
 	end))
+	table.insert(self.connections, goalBtn.Activated:Connect(function()
+		self.config.SMART_GOAL = not self.config.SMART_GOAL
+		onStateChanged()
+	end))
 	table.insert(self.connections, returnBtn.Activated:Connect(function()
 		Utils.returnToMyShip()
-	end))
-	table.insert(self.connections, cycleBtn.Activated:Connect(function()
-		self.config.SMART_CYCLE = not self.config.SMART_CYCLE
-		onStateChanged()
 	end))
 
 	return function()
 		local desired = self:getDesiredPlanet()
 		local dName = desired and tostring(desired.Name or desired.Id) or "-"
-		local pc = Utils.getShared("PlanetConfig")
-		local recPwr = (desired and pc and pc.Recommended) and tonumber(pc.Recommended[desired.Id]) or nil
-		local recTxt = recPwr and (" (Rec " .. Utils.fmtNum(recPwr) .. ")") or ""
-		local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
-		targetLbl.Text = string.format("Target: %s%s · %s · %s", dName, recTxt, wName, self.config.TRAVEL_MODE)
+		local wId, hasM, curM, capM = self.orch:getEquippedMasteryInfo()
+		local mTxt = hasM and string.format("M%d/%d", curM, capM) or "NoM"
+		targetLbl.Text = string.format("Target: %s · %s (%s) · %s", dName, wId, mTxt, self.config.TRAVEL_MODE)
 		statusLbl.Text = self.statusText
 
 		if self.config.ENABLED then
@@ -769,7 +834,10 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		modeBtn.Text = "โหมดดาว: " .. self.config.TRAVEL_MODE
 
 		skillBtn.BackgroundColor3 = self.config.AUTO_SKILLS and palette.AccentDim or palette.BtnAlt
-		skillBtn.Text = self.config.AUTO_SKILLS and "กดสกิลอาวุธที่ใส่: เปิด" or "กดสกิลอาวุธ: ปิด"
+		skillBtn.Text = self.config.AUTO_SKILLS and "กดสกิลอัจฉริยะ: เปิด" or "กดสกิล: ปิด"
+
+		masteryBtn.BackgroundColor3 = self.config.AUTO_MASTERY_FARM and palette.AccentDim or palette.BtnAlt
+		masteryBtn.Text = self.config.AUTO_MASTERY_FARM and "ฟาร์ม Mastery 10: เปิด" or "Mastery 10: ปิด"
 
 		dashBtn.BackgroundColor3 = self.config.AUTO_DASH_PUNCH and palette.AccentDim or palette.BtnAlt
 		dashBtn.Text = self.config.AUTO_DASH_PUNCH and "Dash Punch: เปิด" or "Dash Punch: ปิด"
@@ -777,8 +845,8 @@ function AutoCombat:mountTab(page, palette, onStateChanged)
 		artBtn.BackgroundColor3 = self.config.AUTO_ARTILLERY and palette.AccentDim or palette.BtnAlt
 		artBtn.Text = self.config.AUTO_ARTILLERY and "ปืนใหญ่/Turret: เปิด" or "ปืนใหญ่/Turret: ปิด"
 
-		cycleBtn.BackgroundColor3 = self.config.SMART_CYCLE and palette.AccentDim or palette.BtnAlt
-		cycleBtn.Text = self.config.SMART_CYCLE and "สลับรอบ ตีดาว ↔ ซ้อมหมัด อัตโนมัติ: เปิด" or "ตีดาวต่อเนื่อง (ไม่สลับซ้อม): เปิด"
+		goalBtn.BackgroundColor3 = self.config.SMART_GOAL and palette.AccentDim or palette.BtnAlt
+		goalBtn.Text = self.config.SMART_GOAL and "แยกซ้อม/ตีดาวตามเป้า: เปิด" or "ตีดาวอย่างเดียว (บังคับ)"
 	end
 end
 

@@ -1,9 +1,9 @@
 --[[
-	AutoEvents Module v3.1 — Executor-Safe & Non-Blocking (Destroy Planets for Powers)
-	- Live Raid Boss (:00, 15m) & Candy Crash (:15, 2m) countdowns & Gear/Stone status
-	- Auto Raid (Priority 100): Travels to Raid planet, targets Shield Drones (>= 3 hits),
-	  attacks boss, equips Lucky ("Echo") stone before opening RaidChest, returns after!
-	- Auto Candy Crash (Priority 80): Rapid planet kill + Dash Punch loop during SugarRush.
+	AutoEvents Module v3.4 — Raid (:00) + Candy Crash (:15) Step-Down Rotation Ring
+	- Auto Raid (Priority 100): Travels to Raid planet, hovers at Shield Drones (>= 3 hits),
+	  attacks boss with full skill suite, equips Lucky ("Echo") stone before opening RaidChest, returns after!
+	- Auto Candy Crash (Priority 80): Rotates through Step-Down Ring (highestUnlocked - 2 down 6 planets,
+	  e.g. at Planet 10 -> loops 8 -> 7 -> 6 -> 5 -> 4 -> 3 -> 8 so Planet 8 regrows in ~10s with ZERO downtime!).
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -40,6 +40,7 @@ function AutoEvents.new(orchestrator, combatModule, overrides)
 		lastTravelAt = 0,
 		lastChestAt = 0,
 		raidReturnPlanet = nil,
+		candyReturnPlanet = nil,
 		statusText = "ปิดอยู่",
 		running = false,
 		connections = {},
@@ -82,7 +83,6 @@ function AutoEvents:findRaidTarget()
 		end
 	end
 
-	-- Priority 2: Raid Planet surface (live rock raycast!)
 	local raidConfig = Utils.getShared("RaidConfig")
 	local planets = workspace:FindFirstChild("Planets")
 	local raidId = (raidConfig and raidConfig.PlanetId) or "Raid"
@@ -163,8 +163,10 @@ function AutoEvents:stepLoop()
 		return
 	end
 
+	-- 1. Priority 100: Active Raid Boss (:00)
 	if self.config.AUTO_RAID and self.orch:isRaidActive() then
 		if self.orch:claim("Raid", self.orch.PRIORITY.RAID) then
+			self.orch:stopTrainingSafely()
 			self.orch:equipStoneFor("Raid")
 			local raidConfig = Utils.getShared("RaidConfig")
 			local raidId = (raidConfig and raidConfig.PlanetId) or "Raid"
@@ -181,14 +183,14 @@ function AutoEvents:stepLoop()
 					pcall(function()
 						shipTravel:InvokeServer(raidId)
 					end)
-					task.wait(1.2)
+					task.wait(1.0)
 					return
 				end
 			end
 
 			local hitPos, isDrone = self:findRaidTarget()
 			if hitPos then
-				self.combat:fireCombatSuite(raidId, hitPos)
+				self.combat:fireCombatSuite(raidId, hitPos, true)
 				local rs = self.orch:getRaidState()
 				local phase = rs and tostring(rs:GetAttribute("PhaseId") or "Active") or "Active"
 				if isDrone then
@@ -199,7 +201,7 @@ function AutoEvents:stepLoop()
 			else
 				self:setStatus("⚔️ Raid: รอเป้าหมายโหลด...")
 			end
-			task.wait(0.22)
+			task.wait(0.18)
 			return
 		end
 	else
@@ -216,25 +218,32 @@ function AutoEvents:stepLoop()
 		end
 	end
 
+	-- 2. Priority 80: Active Candy Crash (:15, 2m) — Step-Down Rotation Ring (highest-2..highest-7)!
 	if self.config.AUTO_CANDY and self.orch:isCandyActive() then
 		if self.orch:claim("CandyCrash", self.orch.PRIORITY.CANDY) then
+			if not self.candyReturnPlanet then
+				self.candyReturnPlanet = self.orch:getCurrentPlanetId()
+				self.combat.ringCursor = 1
+			end
 			self.orch:stopTrainingSafely()
 			self.orch:equipStoneFor("Combat")
-			local curPid = self.orch:getCurrentPlanetId()
-			local planetObj, pid, center, radius = self.combat:findLoadedPlanet(curPid)
-			if planetObj and pid and center and radius then
-				local hitPos, approachDir = self.combat:raycastPlanetRock(center, radius, false)
-				self.combat:positionAtRock(center, radius, hitPos, approachDir)
-				self.combat:fireCombatSuite(pid, hitPos)
-				self:setStatus("🍬 Candy Crash: ฟาร์มดาวด่วน (" .. pid .. ")")
-			else
-				self:setStatus("🍬 Candy Crash: รอดาวเกิดใหม่...")
-			end
+			self.combat:runStepDownRingTick("🍬 Candy", false)
+			self:setStatus(self.combat.statusText)
 			task.wait(0.16)
 			return
 		end
 	else
-		self.orch:release("CandyCrash")
+		if self.orch.activeOwner == "CandyCrash" then
+			self.orch:release("CandyCrash")
+			local shipTravel = Utils.getRemote("ShipTravel")
+			if self.candyReturnPlanet and shipTravel then
+				local retId = self.candyReturnPlanet
+				self.candyReturnPlanet = nil
+				pcall(function()
+					shipTravel:InvokeServer(retId)
+				end)
+			end
+		end
 	end
 
 	local rOn, rSec = self.orch:getRaidCountdown()
@@ -349,11 +358,11 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 
 	make("TextLabel", {
 		LayoutOrder = 5,
-		Size = UDim2.new(1, 0, 0, 34),
+		Size = UDim2.new(1, 0, 0, 38),
 		BackgroundTransparency = 1,
 		TextWrapped = true,
 		Font = Enum.Font.Gotham,
-		Text = "Raid (:00) วาร์ปเข้าตี Shield Drone ≥ 3 ทีการันตีสิทธิ์รับกล่อง + สลับ Lucky Stone เปิดกล่องอัตโนมัติ แล้ววาร์ปกลับดาวเดิม",
+		Text = "Candy (:15) วนฟาร์มถอยลง 2 ขั้น 6 ดาวติดกัน (เช่น อยู่ดาว 10 → วน 8→7→6→5→4→3→8 รอเกิดใหม่ 10s พอดี) แล้ววาร์ปกลับดาวเดิม",
 		TextSize = 10,
 		TextColor3 = palette.TextSub,
 	}, page)
@@ -399,7 +408,7 @@ function AutoEvents:mountTab(page, palette, onStateChanged)
 		end
 
 		candyBtn.BackgroundColor3 = self.config.AUTO_CANDY and palette.On or palette.Off
-		candyBtn.Text = self.config.AUTO_CANDY and "● Auto Candy Crash (:15): เปิดใช้งาน" or "○ Auto Candy Crash (:15): ปิดอยู่"
+		candyBtn.Text = self.config.AUTO_CANDY and "● Auto Candy (:15 · ลูปถอย 2 ขั้น): เปิดใช้งาน" or "○ Auto Candy (:15 · ลูปถอย 2 ขั้น): ปิดอยู่"
 
 		chestBtn.BackgroundColor3 = self.config.AUTO_RAID_CHEST and palette.AccentDim or palette.BtnAlt
 		chestBtn.Text = self.config.AUTO_RAID_CHEST and "เปิด Raid Chest อัตโนมัติ (+Lucky Stone): เปิด" or "เปิด Raid Chest อัตโนมัติ: ปิด"

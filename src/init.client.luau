@@ -23,7 +23,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v3.2] Starting Destroy Planets Auto Hub...")
+print("[AutoHub v3.4] Starting Destroy Planets Auto Hub...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -65,7 +65,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v3.3",
+	title = "Auto Hub v3.4",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 })
@@ -139,11 +139,11 @@ autoRoll:start()
 autoRankUp:start()
 hub:refresh()
 
-print("[AutoHub v3.2] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
+print("[AutoHub v3.4] Ready! Press F6 or click top-right '⚡ Auto Hub v3' button.")
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "⚡ Auto Hub v3.3",
-		Text = "โหลดสำเร็จ! บินตีดาว+กดสกิลตรงระบบ+AutoSkip พร้อมใช้",
+		Title = "⚡ Auto Hub v3.4",
+		Text = "โหลดสำเร็จ! สกิลตรงเลเวล + Candy/Mastery วนถอย 2 ขั้น + รับเควสครบ",
 		Duration = 4,
 	})
 end)

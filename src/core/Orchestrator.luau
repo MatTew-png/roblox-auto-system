@@ -1,8 +1,6 @@
 --[[
-	Orchestrator v3.2 — Priority State Machine, Clean Ship/Planet Transitions, Dynamic Stone Swap & Stage Presets
-	- Never switches the player's equipped weapon (user chooses weapon/skills themselves)
-	- Automatically returns character cleanly to ShipSpawn when switching from Planet/Raid back to Ship tasks (Train/Roll)
-	- Integrates AutoSkip across all Presets
+	Orchestrator v3.4 — Priority State Machine, Goal-Driven Train/Combat Engine,
+	Step-Down Planet Ring (Candy & Mastery), Mastery Telemetry & Stage Presets
 ]]
 
 local Players = game:GetService("Players")
@@ -45,6 +43,7 @@ function Orchestrator.new()
 		antiAfkEnabled = true,
 		dynamicStoneSwap = true,
 		activePreset = "Mid",
+		currentGoalLabel = "Idle",
 
 		raidState = ReplicatedStorage:FindFirstChild("RaidState"),
 
@@ -85,7 +84,6 @@ function Orchestrator:claim(owner, priority)
 		if prev == "Train" and owner ~= "Train" then
 			self:stopTrainingSafely()
 		end
-		-- Clean transition between Space (Combat/Raid/Candy) and Ship (Train/RollCollect)
 		if SHIP_OWNERS[owner] and (SPACE_OWNERS[prev] or not Utils.isAboardShip()) then
 			Utils.returnToMyShip()
 		end
@@ -170,6 +168,17 @@ function Orchestrator:getRank()
 	return tonumber(LocalPlayer:GetAttribute("Rebirths")) or 0
 end
 
+function Orchestrator:getNextRankReq()
+	local rc = Utils.getShared("RebirthConfig")
+	if rc and rc.Next then
+		local ok, req = pcall(rc.Next, self:getRank())
+		if ok and type(req) == "number" then
+			return req
+		end
+	end
+	return nil
+end
+
 function Orchestrator:getShipLevel()
 	return tonumber(LocalPlayer:GetAttribute("ShipLevel")) or 1
 end
@@ -196,26 +205,70 @@ function Orchestrator:getCurrentPlanetId()
 	return nil
 end
 
+-- Exact MasteryConfig inspection for currently equipped weapon (or Fist)
+function Orchestrator:getEquippedMasteryInfo()
+	local weaponId = LocalPlayer:GetAttribute("Weapon")
+	if type(weaponId) ~= "string" or weaponId == "" then
+		weaponId = "Fist"
+	end
+	local mc = Utils.getShared("MasteryConfig")
+	local wm = Utils.getShared("WeaponMenu")
+	if not mc or type(mc.Has) ~= "function" then
+		return weaponId, false, 10, 10, true
+	end
+	local okHas, hasMastery = pcall(mc.Has, weaponId)
+	if not okHas or not hasMastery then
+		return weaponId, false, 10, 10, true
+	end
+	local lv = 1
+	if wm and wm.LevelOf then
+		local okL, valL = pcall(wm.LevelOf, LocalPlayer, weaponId)
+		if okL and type(valL) == "number" then
+			lv = valL
+		end
+	else
+		lv = tonumber(LocalPlayer:GetAttribute("WeaponLevel_" .. weaponId)) or 1
+	end
+	local attrName = (mc.Attribute and mc.Attribute(weaponId)) or ("Mastery_" .. weaponId)
+	local pts = tonumber(LocalPlayer:GetAttribute(attrName)) or 0
+	local cap = tonumber(mc.Cap) or 10
+	local curM = cap
+	if mc.Progress then
+		local okP, m = pcall(mc.Progress, weaponId, lv, pts)
+		if okP and type(m) == "number" then
+			curM = m
+		end
+	end
+	local isMaxed = curM >= cap
+	if mc.Maxed then
+		local okMax, resMax = pcall(mc.Maxed, weaponId, lv, pts)
+		if okMax and type(resMax) == "boolean" then
+			isMaxed = resMax
+		end
+	end
+	return weaponId, true, curM, cap, isMaxed
+end
+
 function Orchestrator:getPlanetProgress()
 	local pc = Utils.getShared("PlanetConfig")
 	if not pc or type(pc.Planets) ~= "table" then
-		return 0, 61, nil, nil, nil
+		return 0, 61, nil, nil, nil, 1
 	end
 	local cleared = 0
 	local total = #pc.Planets
 	local highestUnlocked = nil
+	local highestUnlockedIdx = 1
 	local nextUnobliterated = nil
 	local bestByPower = nil
 	local power = self:getPower()
 	local recMap = type(pc.Recommended) == "table" and pc.Recommended or nil
 
-	for _, def in ipairs(pc.Planets) do
+	for idx, def in ipairs(pc.Planets) do
 		local isUnlocked = true
 		if pc.Unlocked then
 			local okU, resU = pcall(pc.Unlocked, LocalPlayer, def)
 			isUnlocked = okU and (resU == true)
 		end
-		-- Verified from PlanetConfig.Unlocked L1662: Obliterated_<Id> is a NUMBER (kill count >= 1), not boolean true!
 		local obVal = LocalPlayer:GetAttribute("Obliterated_" .. tostring(def.Id))
 		local isOblit = (type(obVal) == "number" and obVal >= 1) or (obVal == true)
 		if isOblit then
@@ -223,6 +276,7 @@ function Orchestrator:getPlanetProgress()
 		end
 		if isUnlocked then
 			highestUnlocked = def
+			highestUnlockedIdx = idx
 			if not isOblit and not nextUnobliterated then
 				nextUnobliterated = def
 			end
@@ -232,7 +286,121 @@ function Orchestrator:getPlanetProgress()
 			end
 		end
 	end
-	return cleared, total, highestUnlocked, nextUnobliterated, bestByPower
+	return cleared, total, highestUnlocked, nextUnobliterated, bestByPower, highestUnlockedIdx
+end
+
+-- Step-Down Rotation Ring: starts `stepsBack` (default 2) below highest unlocked planet and descends for `count` (default 6) planets
+-- Example: at Planet #10 -> ring is Planets {8, 7, 6, 5, 4, 3} so Planet #8 regrows (~10s) by the time #3 is destroyed!
+function Orchestrator:getStepDownRing(stepsBack, count)
+	local pc = Utils.getShared("PlanetConfig")
+	if not pc or type(pc.Planets) ~= "table" or #pc.Planets == 0 then
+		return {}
+	end
+	local back = tonumber(stepsBack) or 2
+	local size = tonumber(count) or 6
+	local _, _, _, _, _, highestIdx = self:getPlanetProgress()
+
+	local startIdx = math.max(1, highestIdx - back)
+	local ring = {}
+	for offset = 0, size - 1 do
+		local idx = startIdx - offset
+		if idx >= 1 and pc.Planets[idx] then
+			table.insert(ring, pc.Planets[idx])
+		end
+	end
+	if #ring == 0 and pc.Planets[1] then
+		table.insert(ring, pc.Planets[1])
+	end
+	return ring
+end
+
+-- Goal-Driven Decision Engine: cleanly decides Train vs Combat (Mastery / PushPlanet / OreForBag / Train)
+function Orchestrator:decideGoal()
+	local combatMod = self.modules["combat"]
+	local trainMod = self.modules["train"]
+	local combatOn = combatMod and combatMod:isEnabled()
+	local trainOn = trainMod and trainMod:isEnabled()
+
+	if combatOn and not trainOn then
+		local _, hasM, curM, capM, isMaxed = self:getEquippedMasteryInfo()
+		if combatMod.config.AUTO_MASTERY_FARM and hasM and not isMaxed then
+			self.currentGoalLabel = string.format("Mastery %d/%d (ถอย 2 ขั้น)", curM, capM)
+			return "Mastery", nil
+		end
+		self.currentGoalLabel = "ตีดาว (" .. tostring(combatMod.config.TRAVEL_MODE) .. ")"
+		return "Combat", nil
+	end
+
+	if trainOn and not combatOn then
+		self.currentGoalLabel = "ซ้อมหมัด (Train Only)"
+		return "Train", nil
+	end
+
+	if not combatOn and not trainOn then
+		self.currentGoalLabel = "Idle"
+		return "Idle", nil
+	end
+
+	-- BOTH Train & Combat are ON: intelligent goal arbitration!
+	-- Priority 1: Max out equipped weapon Mastery to 10/10 using Step-Down Ring
+	local wId, hasM, curM, capM, isMaxed = self:getEquippedMasteryInfo()
+	if combatMod.config.AUTO_MASTERY_FARM and hasM and not isMaxed then
+		self.currentGoalLabel = string.format("ฟาร์ม Mastery %s (%d/%d)", wId, curM, capM)
+		return "Mastery", nil
+	end
+
+	local _, _, highestUnlocked, nextUnoblit, bestByPower, highestIdx = self:getPlanetProgress()
+	local pc = Utils.getShared("PlanetConfig")
+	local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
+	local power = self:getPower()
+
+	-- Priority 2: If Power reaches Recommended Power of the next un-obliterated planet (or already damaging it), finish obliterating it!
+	if nextUnoblit then
+		local recNext = recMap and tonumber(recMap[nextUnoblit.Id]) or 0
+		local planets = workspace:FindFirstChild("Planets")
+		local pObj = planets and planets:FindFirstChild(nextUnoblit.Id)
+		local midKill = false
+		if pObj and pObj:GetAttribute("Obliterated") ~= true then
+			local hp = tonumber(pObj:GetAttribute("Health")) or 1
+			local hpMax = tonumber(pObj:GetAttribute("HealthMax")) or 1
+			if hpMax > 0 and (hp / hpMax) < 0.96 then
+				midKill = true
+			end
+		end
+		if power >= recNext or midKill then
+			self.currentGoalLabel = string.format("ตีปลดดาว %s (Power ถึง %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(recNext))
+			return "PushPlanet", nextUnoblit
+		end
+	end
+
+	-- Priority 3: If Training Bag is behind our Galaxy progression and we have enough Power to crush bestByPower, farm Ore for the next Bag!
+	local tc = Utils.getShared("TrainConfig")
+	local bars = tc and tc.Bars
+	local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
+	local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
+	local targetBagForGalaxy = math.min(type(bars) == "table" and #bars or 102, math.max(2, math.floor(highestIdx * 1.6)))
+	if nextBar and type(nextBar.Cost) == "number" and curTier < targetBagForGalaxy and self:getOre() < nextBar.Cost and bestByPower then
+		local recFarm = recMap and tonumber(recMap[bestByPower.Id]) or 0
+		if power >= recFarm then
+			self.currentGoalLabel = string.format("ตี %s เก็บ Ore ซื้อ Bag #%d", tostring(bestByPower.Name or bestByPower.Id), curTier + 1)
+			return "OreForBag", bestByPower
+		end
+	end
+
+	-- Priority 4: Train continuously on PunchBag until Rank Up OR Power hits next planet's Recommended Power!
+	local nextRankReq = self:getNextRankReq()
+	local targetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
+	if nextRankReq and targetRec then
+		local goalPwr = math.min(nextRankReq, targetRec)
+		local goalName = (nextRankReq <= targetRec) and "Rank Up" or tostring(nextUnoblit.Name or nextUnoblit.Id)
+		self.currentGoalLabel = string.format("ซ้อมหมัด → %s (%s/%s)", goalName, Utils.fmtNum(power), Utils.fmtNum(goalPwr))
+	elseif nextRankReq then
+		self.currentGoalLabel = string.format("ซ้อมหมัด → Rank Up (%s/%s)", Utils.fmtNum(power), Utils.fmtNum(nextRankReq))
+	elseif highestUnlocked then
+		self.currentGoalLabel = "ตีดาวสูงสุด (" .. tostring(highestUnlocked.Name or highestUnlocked.Id) .. ")"
+		return "Combat", highestUnlocked
+	end
+	return "Train", nil
 end
 
 function Orchestrator:getRaidState()
@@ -365,8 +533,10 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.AUTO_TRAVEL = true
 			mCombat.config.TRAVEL_MODE = "Push"
 			mCombat.config.AUTO_SKILLS = true
+			mCombat.config.AUTO_MASTERY_FARM = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = false
+			mCombat.config.SMART_GOAL = true
 		end
 		if mEconomy then
 			mEconomy.config.ENABLED = true
@@ -400,8 +570,10 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.AUTO_TRAVEL = true
 			mCombat.config.TRAVEL_MODE = "Push"
 			mCombat.config.AUTO_SKILLS = true
+			mCombat.config.AUTO_MASTERY_FARM = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = true
+			mCombat.config.SMART_GOAL = true
 		end
 		if mEconomy then
 			mEconomy.config.ENABLED = true
@@ -436,8 +608,10 @@ function Orchestrator:applyPreset(preset)
 			mCombat.config.AUTO_TRAVEL = true
 			mCombat.config.TRAVEL_MODE = "Farm"
 			mCombat.config.AUTO_SKILLS = true
+			mCombat.config.AUTO_MASTERY_FARM = true
 			mCombat.config.AUTO_DASH_PUNCH = true
 			mCombat.config.AUTO_ARTILLERY = true
+			mCombat.config.SMART_GOAL = true
 		end
 		if mEconomy then
 			mEconomy.config.ENABLED = true
@@ -450,7 +624,7 @@ function Orchestrator:applyPreset(preset)
 		if mEvents then
 			mEvents.config.AUTO_RAID = true
 			mEvents.config.AUTO_RAID_CHEST = true
-			mEvents.config.AUTO_CANDY = false
+			mEvents.config.AUTO_CANDY = true
 		end
 		if mRoll then
 			mRoll.config.ENABLED = true
@@ -477,6 +651,7 @@ function Orchestrator:setAutopilot(enabled)
 		end
 		self.activeOwner = nil
 		self.activePriority = 0
+		self.currentGoalLabel = "Idle"
 	end
 	self:notifyChanged()
 end
