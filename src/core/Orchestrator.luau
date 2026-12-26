@@ -60,6 +60,7 @@ function Orchestrator.new()
 		powerRate = 0,
 		oreRate = 0,
 		oreSampleSeconds = 0,
+		_lastFarmedPlanetId = nil,
 
 		raidState = ReplicatedStorage:FindFirstChild("RaidState"),
 
@@ -286,19 +287,9 @@ function Orchestrator:getEquippedMasteryInfo()
 	return weaponId, true, curM, 10, curM >= 10
 end
 
-local WEAPON_REC_FACTOR = {
-	Common = 1.00,
-	Rare = 1.00,
-	Epic = 1.00,
-	Legendary = 0.90,
-	Mythic = 0.80,
-	Celestial = 0.70,
-	Planetary = 0.55,
-	Divine = 0.40,
-	Transcendent = 0.35,
-}
+local PUSH_REC_RATIO = 0.60
 
--- Accounts for weapon DPS (StrengthExp=1.2): a Divine World Eater (700 Rock/s) shreds planets well below soft Recommended!
+-- Exact 60% push threshold (user-tuned): push next planet once Power >= 60% of Recommended, then loop new planet for its Bag!
 function Orchestrator:getWeaponRecFactor()
 	local wId = LocalPlayer:GetAttribute("Weapon")
 	if type(wId) ~= "string" or wId == "" then
@@ -306,7 +297,7 @@ function Orchestrator:getWeaponRecFactor()
 	end
 	local entry = WeaponCatalog.ById[wId]
 	local rarity = (entry and entry.Rarity) or "Common"
-	return WEAPON_REC_FACTOR[rarity] or 1.00, wId, rarity
+	return PUSH_REC_RATIO, wId, rarity
 end
 
 function Orchestrator:getPlanetProgress()
@@ -465,7 +456,7 @@ function Orchestrator:decideGoal()
 				self.currentGoalLabel = "รอดาว " .. tostring(nextUnoblit.Name or nextUnoblit.Id) .. " เกิด → ซ้อมหมัดรอ!"
 				return "Train", nil
 			end
-			self.currentGoalLabel = string.format("ตีปลดดาว %s (เป้าอาวุธ %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(effRec))
+			self.currentGoalLabel = string.format("ตีปลดดาว %s (ถึง 60%%: %s)", tostring(nextUnoblit.Name or nextUnoblit.Id), Utils.fmtNum(effRec))
 			return "PushPlanet", nextUnoblit
 		end
 	end
@@ -502,7 +493,14 @@ function Orchestrator:decideGoal()
 					reasonLabel = string.format("ปิดยอด Bag #%d (%.0f%%)", curTier + 1, pctBag)
 				end
 			else
-				-- SMART STRATEGY: Pair-Bag Detection (<= 5x jump) + Break-Even Time Math (> 5x tier wall)
+				-- Reset Ore/s probe whenever a brand-new planet becomes bestByPower so we immediately farm & evaluate its new Bag!
+				if bestByPower.Id ~= self._lastFarmedPlanetId then
+					self._lastFarmedPlanetId = bestByPower.Id
+					self.oreSampleSeconds = 0
+					self.oreRate = 0
+				end
+
+				-- SMART STRATEGY: Pair-Bag Detection (<= 5x jump) + New-Planet Bag Probe + Break-Even Time Math
 				local curCost = (curBar and type(curBar.Cost) == "number" and curBar.Cost > 0) and curBar.Cost or 1
 				local costRatio = nextBar.Cost / curCost
 
@@ -514,6 +512,10 @@ function Orchestrator:decideGoal()
 					-- Almost done anyway — finish cleanly!
 					shouldFarmBag = true
 					reasonLabel = string.format("ปิดยอด Bag #%d (%.0f%%)", curTier + 1, pctBag)
+				elseif self.oreSampleSeconds < 12 then
+					-- Always probe the newly unlocked planet for 12s to measure true Ore/s for its new Bag!
+					shouldFarmBag = true
+					reasonLabel = string.format("ฟาร์มดาวใหม่ → Bag #%d (%.0f%%)", curTier + 1, pctBag)
 				else
 					-- Expensive tier-wall bag (~23x–41x jump): compare Time-to-Farm vs Time-Saved!
 					local curPps = (curBar and curBar.PowerPerRep and curBar.RepTime and curBar.RepTime > 0)
@@ -530,17 +532,13 @@ function Orchestrator:decideGoal()
 						goalPwr = nextRankReq or targetRec
 					end
 
-					if self.oreSampleSeconds >= 12 and self.oreRate > 0 and self.powerRate > 0 and goalPwr and goalPwr > power then
+					if self.oreRate > 0 and self.powerRate > 0 and goalPwr and goalPwr > power then
 						local tFarm = (nextBar.Cost - ore) / self.oreRate
 						local tTrain = (goalPwr - power) / self.powerRate
 						if tFarm < (tTrain * savingsRatio) and tFarm <= 600 then
 							shouldFarmBag = true
 							reasonLabel = string.format("Break-Even Bag #%d (ฟาร์ม %s < คุ้ม %s)", curTier + 1, Utils.fmtTime(tFarm), Utils.fmtTime(tTrain * savingsRatio))
 						end
-					elseif ore >= (nextBar.Cost * 0.15) then
-						-- Probe planet Ore/s for at least 12s before deciding to abandon Bag upgrade (avoids tiny 1.5s chip bias!)
-						shouldFarmBag = true
-						reasonLabel = string.format("ฟาร์มวัด Ore → Bag #%d (%.0f%%)", curTier + 1, pctBag)
 					end
 				end
 			end
