@@ -33,7 +33,47 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v5.7] Starting Destroy Planets Auto Hub (Smart Artillery Hold + Rank-Hold + 60% Push)...")
+-- Game Guard: ONLY run inside "Destroy Planets for Powers" (prevents UI/loops leaking into other games!)
+local function isTargetGame()
+	if not game:IsLoaded() then
+		pcall(function()
+			game.Loaded:Wait()
+		end)
+	end
+	local rs = game:GetService("ReplicatedStorage")
+	local deadline = os.clock() + 4.0
+	while os.clock() < deadline do
+		local shared = rs:FindFirstChild("Shared")
+		local remotes = rs:FindFirstChild("Remotes")
+		if shared and remotes then
+			local hasConfigs = shared:FindFirstChild("PlanetConfig") ~= nil
+				and shared:FindFirstChild("TrainConfig") ~= nil
+				and shared:FindFirstChild("RebirthConfig") ~= nil
+			local hasRemotes = remotes:FindFirstChild("ShipTravel") ~= nil
+				and remotes:FindFirstChild("Punch") ~= nil
+				and remotes:FindFirstChild("RebirthAction") ~= nil
+			if hasConfigs and hasRemotes then
+				return true
+			end
+		end
+		task.wait(0.25)
+	end
+	return false
+end
+
+if not isTargetGame() then
+	warn(string.format("[AutoHub v5.8] Ignored: not Destroy Planets for Powers (PlaceId=%s, GameId=%s)", tostring(game.PlaceId), tostring(game.GameId)))
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {
+			Title = "Auto Hub v5.8",
+			Text = "ไม่ใช่แมพ Destroy Planets for Powers — หยุดทำงานอัตโนมัติ",
+			Duration = 4,
+		})
+	end)
+	return
+end
+
+print("[AutoHub v5.8] Starting Destroy Planets Auto Hub (Game Guard + Smart Artillery + Rank-Hold)...")
 
 local Utils = require(script.core.Utils)
 local Orchestrator = require(script.core.Orchestrator)
@@ -75,7 +115,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v5.7",
+	title = "Auto Hub v5.8",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,
