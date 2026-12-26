@@ -4838,13 +4838,15 @@ __MODULES["modules.AutoCombat"] = function()
 			return
 		end
 
-		local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
-		self:positionAtRock(center, radius, hitPos, approachDir)
-		self:fireCombatSuite(pid, hitPos, true)
-
 		local hp = tonumber(planetObj:GetAttribute("Health")) or 0
 		local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
 		local pct = math.clamp((hp / math.max(1, hpMax)) * 100, 0, 100)
+		local worthArtillery = (goal == "PushPlanet") and (pct > 45)
+
+		local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
+		self:positionAtRock(center, radius, hitPos, approachDir)
+		self:fireCombatSuite(pid, hitPos, worthArtillery)
+
 		local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
 		self:setStatus(string.format("ตีดาว %s (HP %.0f%%) · ใช้ %s", pid, pct, wName))
 		task.wait(0.16)
@@ -6665,9 +6667,10 @@ __MODULES["modules.AutoEvents"] = function()
 			return
 		end
 
+		local worthArtillery = (waveKind == "Boss" or waveKind == "Mini") and (hpPct == nil or hpPct > 45)
 		local hitPos = self.combat:raycastPlanetRock(center, radius, false, safeDir)
 		self.combat:positionAtRock(center, radius, hitPos, safeDir)
-		self.combat:fireCombatSuite(planetId, hitPos, true, false)
+		self.combat:fireCombatSuite(planetId, hitPos, worthArtillery, false)
 
 		if gasActive then
 			self.infHazardLabel = "GAS DODGE"
@@ -7069,7 +7072,7 @@ __MODULES["modules.AutoEvents"] = function()
 
 				local hitPos, isDrone = self:findRaidTarget()
 				if hitPos then
-					self.combat:fireCombatSuite(raidId, hitPos, true)
+					self.combat:fireCombatSuite(raidId, hitPos, not isDrone)
 					local rs = self.orch:getRaidState()
 					local phase = rs and tostring(rs:GetAttribute("PhaseId") or "Active") or "Active"
 					if isDrone then
@@ -8814,7 +8817,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v5.6] Starting Destroy Planets Auto Hub (Smart Rank-Hold + 60% Push + Auto Tree + Infinite)...")
+print("[AutoHub v5.7] Starting Destroy Planets Auto Hub (Smart Artillery Hold + Rank-Hold + 60% Push)...")
 
 local Utils = __require("core.Utils")
 local Orchestrator = __require("core.Orchestrator")
@@ -8856,7 +8859,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v5.6",
+	title = "Auto Hub v5.7",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,

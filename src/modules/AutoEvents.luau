@@ -439,9 +439,10 @@ function AutoEvents:stepInfiniteSolo()
 		return
 	end
 
+	local worthArtillery = (waveKind == "Boss" or waveKind == "Mini") and (hpPct == nil or hpPct > 45)
 	local hitPos = self.combat:raycastPlanetRock(center, radius, false, safeDir)
 	self.combat:positionAtRock(center, radius, hitPos, safeDir)
-	self.combat:fireCombatSuite(planetId, hitPos, true, false)
+	self.combat:fireCombatSuite(planetId, hitPos, worthArtillery, false)
 
 	if gasActive then
 		self.infHazardLabel = "GAS DODGE"
@@ -843,7 +844,7 @@ function AutoEvents:stepLoop()
 
 			local hitPos, isDrone = self:findRaidTarget()
 			if hitPos then
-				self.combat:fireCombatSuite(raidId, hitPos, true)
+				self.combat:fireCombatSuite(raidId, hitPos, not isDrone)
 				local rs = self.orch:getRaidState()
 				local phase = rs and tostring(rs:GetAttribute("PhaseId") or "Active") or "Active"
 				if isDrone then

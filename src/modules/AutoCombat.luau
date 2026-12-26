@@ -913,13 +913,15 @@ function AutoCombat:stepLoop()
 		return
 	end
 
-	local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
-	self:positionAtRock(center, radius, hitPos, approachDir)
-	self:fireCombatSuite(pid, hitPos, true)
-
 	local hp = tonumber(planetObj:GetAttribute("Health")) or 0
 	local hpMax = tonumber(planetObj:GetAttribute("HealthMax")) or 1
 	local pct = math.clamp((hp / math.max(1, hpMax)) * 100, 0, 100)
+	local worthArtillery = (goal == "PushPlanet") and (pct > 45)
+
+	local hitPos, approachDir = self:raycastPlanetRock(center, radius, false)
+	self:positionAtRock(center, radius, hitPos, approachDir)
+	self:fireCombatSuite(pid, hitPos, worthArtillery)
+
 	local wName = tostring(LocalPlayer:GetAttribute("Weapon") or "Fist")
 	self:setStatus(string.format("ตีดาว %s (HP %.0f%%) · ใช้ %s", pid, pct, wName))
 	task.wait(0.16)
