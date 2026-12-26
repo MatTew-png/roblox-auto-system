@@ -1268,7 +1268,16 @@ __MODULES["core.Orchestrator"] = function()
 		local power = self:getPower()
 		local recFactor = self:getWeaponRecFactor()
 
+		local tc = Utils.getShared("TrainConfig")
+		local bars = tc and tc.Bars
+		local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
+		local curBar = (type(bars) == "table") and bars[math.clamp(curTier, 1, #bars)] or nil
+		local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
+		local ore = self:getOre()
+		local canBuyNextBag = (nextBar ~= nil and type(nextBar.Cost) == "number" and ore >= nextBar.Cost and trainMod.config.AUTO_UPGRADE_BAG ~= false)
+
 		-- Priority 2: Push next un-obliterated planet using weapon-scaled Recommended Power (or finish mid-kill >= 35% of effRec!)
+		-- Bag-Ready Escape: if Ore already covers the next x2 Bag and planet still has > 15% HP, return to buy the Bag immediately!
 		local function isPlanetRegrowing(pid)
 			local planets = workspace:FindFirstChild("Planets")
 			local pObj = planets and planets:FindFirstChild(pid)
@@ -1288,12 +1297,20 @@ __MODULES["core.Orchestrator"] = function()
 			local planets = workspace:FindFirstChild("Planets")
 			local pObj = planets and planets:FindFirstChild(nextUnoblit.Id)
 			local midKill = false
-			if pObj and pObj:GetAttribute("Obliterated") ~= true and power >= effRec * 0.35 then
+			local hpFrac = 1
+			if pObj and pObj:GetAttribute("Obliterated") ~= true then
 				local hp = tonumber(pObj:GetAttribute("Health")) or 1
 				local hpMax = tonumber(pObj:GetAttribute("HealthMax")) or 1
-				if hpMax > 0 and (hp / hpMax) < 0.96 then
-					midKill = true
+				if hpMax > 0 then
+					hpFrac = hp / hpMax
+					if power >= effRec * 0.35 and hpFrac < 0.96 then
+						midKill = true
+					end
 				end
+			end
+			if canBuyNextBag and hpFrac > 0.15 then
+				self.currentGoalLabel = string.format("Ore ครบ Bag #%d! กลับซื้อกระสอบ ×2 (HP %.0f%%)", curTier + 1, hpFrac * 100)
+				return "Train", nil
 			end
 			if power >= effRec or midKill then
 				if isPlanetRegrowing(nextUnoblit.Id) then
@@ -1305,13 +1322,7 @@ __MODULES["core.Orchestrator"] = function()
 			end
 		end
 
-		-- Priority 3: ONLY farm Ore for next Bag if AUTO_BAG_ORE is ON and Ore is already >= 80% of next Bag cost
-		local tc = Utils.getShared("TrainConfig")
-		local bars = tc and tc.Bars
-		local curTier = tonumber(LocalPlayer:GetAttribute("BarTier")) or 1
-		local curBar = (type(bars) == "table") and bars[math.clamp(curTier, 1, #bars)] or nil
-		local nextBar = (type(bars) == "table") and bars[curTier + 1] or nil
-		local ore = self:getOre()
+		-- Priority 3: Strategy-Driven Bag Ore / Planet Farming Engine
 		local strategy = self.farmStrategy or "Smart"
 		local nextRankReq = self:getNextRankReq()
 		local rawTargetRec = (nextUnoblit and recMap) and tonumber(recMap[nextUnoblit.Id]) or nil
@@ -8752,7 +8763,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v5.3] Starting Destroy Planets Auto Hub (Auto Tree Event +1K Snow + Infinite Solo)...")
+print("[AutoHub v5.4] Starting Destroy Planets Auto Hub (Bag-Ready Escape + Auto Tree + Infinite Solo)...")
 
 local Utils = __require("core.Utils")
 local Orchestrator = __require("core.Orchestrator")
@@ -8794,7 +8805,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v5.3",
+	title = "Auto Hub v5.4",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,
