@@ -7968,6 +7968,7 @@ __MODULES["modules.AutoRankUp"] = function()
 
 	local DEFAULT_CONFIG = {
 		ENABLED = false,
+		SMART_RANK_HOLD = true,
 		CHECK_INTERVAL = 0.6,
 		DEBOUNCE_SEC = 1.5,
 	}
@@ -8013,6 +8014,34 @@ __MODULES["modules.AutoRankUp"] = function()
 		local nextMult = (rc and rc.Multiplier) and rc.Multiplier(rank + 1) or mult
 		local rankName = (rc and rc.RankName) and tostring(rc.RankName(rank)) or ("Rank " .. tostring(rank))
 		return rank, nextReq, mult, nextMult, rankName
+	end
+
+	function AutoRankUp:shouldHoldForPlanet(nextReq)
+		if self.config.SMART_RANK_HOLD == false then
+			return false, nil
+		end
+		if self.orch.activeOwner == "Infinite" or self.orch.activeOwner == "TreeEvent" then
+			return true, tostring(self.orch.activeOwner)
+		end
+		local combatMod = self.orch.modules and self.orch.modules["combat"]
+		if not combatMod or not combatMod:isEnabled() then
+			return false, nil
+		end
+		local _, _, _, nextUnoblit = self.orch:getPlanetProgress()
+		if not nextUnoblit then
+			return false, nil
+		end
+		local pc = Utils.getShared("PlanetConfig")
+		local recMap = (pc and type(pc.Recommended) == "table") and pc.Recommended or nil
+		local rawRec = recMap and tonumber(recMap[nextUnoblit.Id]) or nil
+		if not rawRec or rawRec <= 0 then
+			return false, nil
+		end
+		local pushTarget = rawRec * self.orch:getWeaponRecFactor()
+		if nextReq >= (pushTarget * 0.65) and nextReq <= (pushTarget * 1.15) then
+			return true, tostring(nextUnoblit.Name or nextUnoblit.Id)
+		end
+		return false, nil
 	end
 
 	function AutoRankUp:tryRankUp(force)
@@ -8077,7 +8106,12 @@ __MODULES["modules.AutoRankUp"] = function()
 
 		local power = self.orch:getPower()
 		if power >= nextReq then
-			self:tryRankUp(false)
+			local hold, targetName = self:shouldHoldForPlanet(nextReq)
+			if hold then
+				self:setStatus("ชะลอ Rank (รอปิดดาว " .. tostring(targetName) .. " + กระสอบก่อน!)")
+			else
+				self:tryRankUp(false)
+			end
 		else
 			local pct = math.clamp((power / math.max(1, nextReq)) * 100, 0, 100)
 			self:setStatus(string.format("รอ Power ครบ (%.1f%%)", pct))
@@ -8189,13 +8223,24 @@ __MODULES["modules.AutoRankUp"] = function()
 		}, page)
 		make("UICorner", { CornerRadius = UDim.new(0, 6) }, nowBtn)
 
-		make("TextLabel", {
+		local holdBtn = make("TextButton", {
 			LayoutOrder = 4,
-			Size = UDim2.new(1, 0, 0, 30),
+			Size = UDim2.new(1, 0, 0, 28),
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Font = Enum.Font.GothamBold,
+			TextSize = 11,
+			TextColor3 = palette.TextMain,
+		}, page)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, holdBtn)
+
+		make("TextLabel", {
+			LayoutOrder = 5,
+			Size = UDim2.new(1, 0, 0, 34),
 			BackgroundTransparency = 1,
 			TextWrapped = true,
 			Font = Enum.Font.Gotham,
-			Text = "เลื่อน Rank อัตโนมัติทันทีเมื่อ Power ถึงเกณฑ์ของ RebirthConfig (รีเซ็ตเฉพาะ Power แต่คูณทั้ง Power & Ore ถาวร)",
+			Text = "Smart Rank-Hold: ถ้าใกล้ถึงเป้า 60% ของดาวถัดไปแล้ว จะชะลอการรีเซ็ต Power ไว้ตีดาว + เก็บกระสอบ ×2 ก่อนแล้วค่อย Rank Up อัตโนมัติ",
 			TextSize = 10,
 			TextColor3 = palette.TextSub,
 		}, page)
@@ -8207,6 +8252,10 @@ __MODULES["modules.AutoRankUp"] = function()
 			task.spawn(function()
 				self:tryRankUp(true)
 			end)
+		end))
+		table.insert(self.connections, holdBtn.Activated:Connect(function()
+			self.config.SMART_RANK_HOLD = not (self.config.SMART_RANK_HOLD ~= false)
+			onStateChanged()
 		end))
 
 		return function()
@@ -8235,6 +8284,10 @@ __MODULES["modules.AutoRankUp"] = function()
 				toggleStroke.Color = palette.OffBright
 				toggleBtn.Text = "○ Auto Rank Up: ปิดอยู่"
 			end
+
+			local holdOn = (self.config.SMART_RANK_HOLD ~= false)
+			holdBtn.BackgroundColor3 = holdOn and palette.AccentDim or palette.BtnAlt
+			holdBtn.Text = holdOn and "🧠 Smart Rank-Hold (ตีดาว+กระสอบก่อนรีเซ็ต): เปิด" or "Smart Rank-Hold: ปิด (รีเซ็ตทันที)"
 		end
 	end
 
@@ -8761,7 +8814,7 @@ local function killPreviousInstance()
 end
 killPreviousInstance()
 
-print("[AutoHub v5.5] Starting Destroy Planets Auto Hub (60% Push + New-Planet Bag Loop + Bag-Ready Escape)...")
+print("[AutoHub v5.6] Starting Destroy Planets Auto Hub (Smart Rank-Hold + 60% Push + Auto Tree + Infinite)...")
 
 local Utils = __require("core.Utils")
 local Orchestrator = __require("core.Orchestrator")
@@ -8803,7 +8856,7 @@ end
 
 local hub = AutoHub.new({
 	guiName = "RobloxAutoHubGui",
-	title = "Auto Hub v5.5",
+	title = "Auto Hub v5.6",
 	toggleKey = Enum.KeyCode.F6,
 	orchestrator = orch,
 	theme = orch.uiTheme,
